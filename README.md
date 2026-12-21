@@ -4,7 +4,7 @@
 instrument. It reads exported runs and reports mass-loss steps, DSC peaks, enthalpies and glass transitions, each
 run with a plain verdict and what to do.
 
-**Status: first part, not released.** Tested on synthetic and simulated runs only; no real instrument file yet.
+**Latest release: [0.1.0](https://github.com/ohlincha/librethermal/releases/latest)**, the first. Tested on synthetic and simulated runs only; no real instrument file yet.
 
 ![LibreThermal on its simulated TGA run](docs/screenshot.png)
 
