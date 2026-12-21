@@ -50,7 +50,7 @@ jobs:
           done
           librethermal-cli --report --example | tee report.txt
           grep -q "Step 1" report.txt
-          QT_QPA_PLATFORM=offscreen LIBRETHERMAL_EXAMPLE=1 LIBRETHERMAL_SHOT=shot.png,2 LibreThermal
+          QT_QPA_PLATFORM=offscreen LIBRETHERMAL_EXAMPLE=tga LIBRETHERMAL_SHOT=shot.png,2 LibreThermal
           test -s shot.png
       - uses: actions/upload-artifact@v4
         with: { name: "deb-${{ matrix.tag }}", path: dist/*.deb, if-no-files-found: error }
@@ -99,7 +99,7 @@ jobs:
           Remove-Item env:QT_PLUGIN_PATH -ErrorAction SilentlyContinue
           & "$app\librethermal-cli.exe" --report --example | Tee-Object report.txt
           if (-not (Select-String -Quiet "Step 1" report.txt)) { throw "installed analysis failed" }
-          $env:LIBRETHERMAL_SHOT = "shot.png,2"; $env:LIBRETHERMAL_EXAMPLE = "1"
+          $env:LIBRETHERMAL_SHOT = "shot.png,2"; $env:LIBRETHERMAL_EXAMPLE = "tga"
           $g = Start-Process "$app\LibreThermal.exe" -Wait -PassThru -NoNewWindow
           if (-not (Test-Path shot.png)) { throw "GUI did not run ($($g.ExitCode))" }
       - uses: actions/upload-artifact@v4
@@ -134,7 +134,7 @@ jobs:
           lipo -archs "$APP/Contents/MacOS/LibreThermal"
           env -u QT_PLUGIN_PATH "$APP/Contents/MacOS/librethermal-cli" --report --example | tee report.txt
           grep -q "Step 1" report.txt
-          env -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen LIBRETHERMAL_EXAMPLE=1 LIBRETHERMAL_SHOT=shot.png,2 "$APP/Contents/MacOS/LibreThermal"
+          env -u QT_PLUGIN_PATH QT_QPA_PLATFORM=offscreen LIBRETHERMAL_EXAMPLE=tga LIBRETHERMAL_SHOT=shot.png,2 "$APP/Contents/MacOS/LibreThermal"
           test -s shot.png
       - name: dmg
         run: |

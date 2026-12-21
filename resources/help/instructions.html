@@ -1,0 +1,19 @@
+<h2>LibreThermal: instructions</h2>
+<p>LibreThermal analyses thermogravimetry (TGA, with DTG) and differential scanning calorimetry (DSC) runs. It does not control the instrument.</p>
+<ol>
+<li><b>File ▸ Open</b>: a text or CSV export from the instrument software, or a LibreThermal run file (.json). Files can also be dropped on the window.
+Columns are found by their names and units: time (s, min), temperature (°C, K), mass (mg, %), heat flow (mW, W/g). Comma, semicolon, tab or space separated; decimal point or comma.</li>
+<li>Check the <b>Sample</b> box: sample mass, whether a blank (buoyancy) run was subtracted, and the atmosphere of each segment.</li>
+<li>Pick the mode on the left: <b>TGA steps</b> or <b>DSC peaks</b>, and its settings.</li>
+<li>Read the <b>Verdict</b>: each finding with what to do. A finding marked <i>Not reportable</i> hides the numbers until it is resolved.</li>
+<li><b>File ▸ Save run</b> keeps the data, settings and results in one file; <b>File ▸ Save report</b> writes the results as text.</li>
+</ol>
+<h3>Segments</h3>
+<p>A run is split into heating, cooling and isothermal segments: by the file's segment column or blocks when it has them, otherwise where the temperature programme changes direction or holds. TGA steps are looked for in the longest heating segment; DSC peaks in every heating and cooling segment.</p>
+<h3>Simulator</h3>
+<p><b>Simulate</b> plays a synthetic run quickly: an LFP cathode coating in air or inert gas (TGA) or a PE/PP separator (DSC). The step and peak positions are illustrative values, not literature data.</p>
+<h3>Zooming</h3>
+<ul>
+<li><b>Mouse wheel</b>: zoom around the pointer. <b>Right-drag</b>: a box to zoom into. <b>Left-drag</b>: move sideways.</li>
+<li><b>Double-click</b> or <b>Auto scale</b>: the whole run again.</li>
+</ul>

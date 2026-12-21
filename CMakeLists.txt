@@ -21,7 +21,17 @@ target_link_libraries(thermal_core PUBLIC Qt6::Core)
 add_executable(librethermal-cli src/cli/main.cpp)
 target_link_libraries(librethermal-cli PRIVATE thermal_core)
 
+file(GLOB GUI_SOURCES CONFIGURE_DEPENDS src/gui/*.cpp src/gui/*.h src/app/*.cpp src/app/*.h)
+qt_add_executable(librethermal WIN32 MACOSX_BUNDLE ${GUI_SOURCES})
+target_link_libraries(librethermal PRIVATE thermal_core Qt6::Widgets)
+set_target_properties(librethermal PROPERTIES OUTPUT_NAME LibreThermal)
+qt_add_resources(librethermal res PREFIX "/" BASE resources FILES resources/theme.qss resources/icon.png resources/help/instructions.html resources/help/methods.html
+                 resources/fonts/Inter-Regular.ttf resources/fonts/Inter-Medium.ttf resources/fonts/Inter-SemiBold.ttf
+                 resources/fonts/Inter-Bold.ttf resources/fonts/JetBrainsMono-Regular.ttf resources/fonts/JetBrainsMono-SemiBold.ttf)
+
 enable_testing()
 add_executable(test_core tests/test_core.cpp)
 target_link_libraries(test_core PRIVATE thermal_core)
 add_test(NAME core COMMAND test_core)
+
+include(cmake/Install.cmake)

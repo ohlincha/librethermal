@@ -1,0 +1,58 @@
+# LibreThermal
+
+**Thermogravimetry (TGA, DTG) and differential scanning calorimetry (DSC), analysis only.** It controls no
+instrument. It reads exported runs and reports mass-loss steps, DSC peaks, enthalpies and glass transitions, each
+run with a plain verdict and what to do.
+
+**Status: first part, not released.** Tested on synthetic and simulated runs only; no real instrument file yet.
+
+![LibreThermal on its simulated TGA run](docs/screenshot.png)
+
+The screenshot shows the simulator's TGA of an LFP cathode coating in air (illustrative values, not measured data).
+
+## What it reads
+
+- Text and CSV exports from the instrument software. Columns are found by their names and units: time (s, min),
+  temperature (°C, K), mass (mg, %, mass change in %), heat flow (mW, W/g, mW/mg), DTG. Comma, semicolon, tab or
+  space separated, decimal point or comma, a units row, several segments (a segment column, or one block per
+  segment). Sample mass, atmosphere, blank correction and the sign convention are read from the header when stated.
+- Its own run files (.json: data, settings and results), opened like a fresh run.
+- Vendor files: later, once real files are in hand.
+
+## What it reports
+
+- **TGA:** mass in % of the first point or of the mass at a chosen temperature; DTG by Savitzky–Golay (window
+  shown); steps from DTG peaks with tangent onset and endset, DTG peak temperature, mass loss and residue; the
+  atmosphere of each segment.
+- **DSC:** peaks found per heating and cooling segment, a linear or sigmoidal baseline, onset, peak, endset and
+  enthalpy (J/g); glass transitions (onset, midpoint, endset, ΔCp) in a chosen window.
+- **Checks** (Note / Warning / Not reportable): sample mass small, heating rate not constant, blank (buoyancy)
+  correction not stated, drift before the first step, overlapping steps, DTG noise close to a step, sign convention
+  not stated.
+
+The methods and references are in Help ▸ Methods and references.
+
+## Use
+
+File ▸ Open a run, or drop it on the window; check the sample mass, blank and atmospheres on the right. **Simulate**
+plays a synthetic TGA (LFP cathode, air or inert) or DSC (PE/PP separator) quickly. File ▸ Save run keeps
+everything in one file; File ▸ Save report writes the results as text.
+
+On the command line:
+
+    librethermal-cli --report FILE...
+    librethermal-cli --report --example        (simulated TGA)
+    librethermal-cli --report --example-dsc    (simulated DSC)
+    librethermal-cli --json OUT.json FILE
+
+## Build
+
+C++17 and Qt 6 (Core, Widgets):
+
+    cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build
+
+Installers (.deb, Windows Setup.exe, macOS .dmg) are built by GitHub Actions when a `vX.Y.Z` tag is pushed.
+
+## Licence
+
+MIT. C. André Ohlin, Umeå University. Fonts: Inter and JetBrains Mono (SIL Open Font License).

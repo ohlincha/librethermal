@@ -1,0 +1,27 @@
+<h2>Methods and references</h2>
+<h3>TGA</h3>
+<p><b>Mass</b> is shown in % of the first point, or of the mass at a chosen temperature on the first heating segment (e.g. after drying).</p>
+<p><b>DTG</b> is the derivative of the mass % with respect to temperature (%/°C), by a Savitzky–Golay filter: a second-order polynomial fitted by least squares over a window of points around each point (window shown in the results, set in K) [1]. At the ends of a segment the window is shifted inside the data. Mass and temperature are differentiated separately against the point number, so uneven time steps do no harm.</p>
+<p><b>Steps</b> are found from DTG peaks in the longest heating segment. The DTG noise is estimated from the scatter of the mass about its Savitzky–Golay smooth. A step starts where the mass-loss rate exceeds three times that noise and extends while it stays above it (and above 1 % of the largest rate). Two peaks inside one such region are separate steps only when the DTG valley between them is deep (more than 5 times the noise and 30 % of the smaller peak); they are then split at the valley and marked as overlapping. Steps smaller than the smallest step (a setting) are joined to their neighbour or left out.</p>
+<p>For each step: <b>onset</b> and <b>endset</b> are the extrapolated temperatures where the tangent at the DTG peak (the steepest point of the mass curve) crosses the straight lines fitted to the mass before and after the step (up to 10 K, not into a neighbouring step), as in ISO 11358-1 [2]. The <b>mass loss</b> is the mass % where the step starts minus where it ends; the <b>residue</b> is the mass % after it. Onset temperatures depend on the heating rate and sample mass; use them to compare runs made the same way, and as a screening value of thermal stability only [4].</p>
+<h3>DSC</h3>
+<p>The heat flow is divided by the sample mass (mW/mg = W/g). The sign convention (exo up or down) is taken from the file when it states it, otherwise it is a setting; enthalpies are positive for endothermic events.</p>
+<p><b>Peak windows</b> are suggested where the signal leaves a smooth (quadratic) baseline by more than its noise; the first and last 5 K of a segment are skipped (start-up transients).</p>
+<p><b>Baseline</b>: <i>linear</i> joins the signal at the two ends of the window. <i>Sigmoidal</i> follows the straight line fitted before the peak and changes to the line after the peak in proportion to the share of the peak area passed (iterated).</p>
+<p><b>Onset</b> and <b>endset</b>: the tangents at the steepest points of the leading and trailing edges, extrapolated to the baseline. <b>Peak</b>: the largest distance from the baseline. <b>Enthalpy</b>: the area between signal and baseline over time, in J/g [3].</p>
+<p><b>Glass transition</b>: straight lines are fitted to the first and last fifth of the chosen window; the onset and endset are where the tangent at the steepest point crosses them; the midpoint is where the curve lies halfway between the two lines; ΔCp is the step height there divided by the heating rate.</p>
+<h3>Checks</h3>
+<ul>
+<li>Sample mass below a set limit (TGA 5 mg, DSC 2 mg by default: settings, not standards' limits).</li>
+<li>Heating rate not constant: more than 5 % of a segment's points differ from its mean rate by more than 10 % (rate over about one minute).</li>
+<li>No blank (buoyancy) correction stated or applied.</li>
+<li>Mass drift before the first step above a set limit (0.3 % by default).</li>
+<li>Overlapping steps; a DTG peak less than 10 times the DTG noise.</li>
+</ul>
+<h3>References</h3>
+<ol>
+<li>A. Savitzky, M. J. E. Golay, Smoothing and differentiation of data by simplified least squares procedures, <i>Anal. Chem.</i> 36 (1964) 1627–1639. doi:<a href="https://doi.org/10.1021/ac60214a047">10.1021/ac60214a047</a></li>
+<li>ISO 11358-1:2022, Plastics — Thermogravimetry (TG) of polymers — Part 1: General principles.</li>
+<li>ISO 11357-1:2023, Plastics — Differential scanning calorimetry (DSC) — Part 1: General principles.</li>
+<li>ASTM E2550, Standard Test Method for Thermal Stability by Thermogravimetry (E2550-26).</li>
+</ol>
