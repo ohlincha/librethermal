@@ -1,3 +1,4 @@
+#include "core/noise.h"
 #include "core/simulate.h"
 
 #include <random>
@@ -23,7 +24,7 @@ Run simulateTga(Atmosphere atm, unsigned seed) {
     r.sampleMass = 10.0;
     r.blankCorrected = Stated::Yes;
     std::mt19937 rng(seed);
-    std::normal_distribution<double> mNoise(0, 0.0015), tNoise(0, 0.02);
+    const Normal mNoise{0, 0.0015}, tNoise{0, 0.02};
     const double widths[] = {8, 10, 12};   // logistic width (K) of each step
     const QVector<SimStep> steps = simulatedTgaSteps(atm);
     const double hold = 300, rate = 10.0 / 60, T0 = 30, T1 = 800;
@@ -52,7 +53,7 @@ Run simulateDsc(unsigned seed) {
     r.exoUp = Stated::Yes;
     r.blankCorrected = Stated::Yes;
     std::mt19937 rng(seed);
-    std::normal_distribution<double> noise(0, 0.002), tNoise(0, 0.01);
+    const Normal noise{0, 0.002}, tNoise{0, 0.01};
     const double beta = 10.0 / 60, hold = 120, T0 = 25, T1 = 200;
     const double ramp = (T1 - T0) / beta;
     const QVector<SimPeak> melt = simulatedDscHeatingPeaks();

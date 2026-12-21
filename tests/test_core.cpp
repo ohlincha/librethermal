@@ -1,4 +1,5 @@
 // Synthetic tests: exports written in several layouts, simulated TGA and DSC runs with known steps and peaks.
+#include "core/noise.h"
 #include "core/analysis.h"
 #include "core/runfile.h"
 #include "core/simulate.h"
@@ -302,7 +303,7 @@ void testChecks() {
     }
     {   // DTG noise comparable to the step
         std::mt19937 rng(3);
-        std::normal_distribution<double> noise(0, 0.008);
+        const Normal noise{0, 0.008};
         const Run r = runOf(tgaProgramme(0, 30, 700, 10, [&](double T) { return 10 * (1 - 0.01 * logistic(T, 400, 15)) + noise(rng); }, 1));
         Settings s;
         const Analysis a = analyse(r, &s);
@@ -486,7 +487,7 @@ void testReview2() {
     };
     for (double noiseMg : {0.0, 0.0015}) {   // a 1.5 % water step beside a sharp 50 % decomposition
         std::mt19937 rng(5);
-        std::normal_distribution<double> noise(0, 1);
+        const Normal noise{0, 1};
         const Run r = runOf(tgaProgramme(0, 30, 700, 10, [&](double T) {
             return 10 * (1 - 0.015 * logistic(T, 100, 12) - 0.5 * logistic(T, 400, 6)) + noiseMg * noise(rng);
         }, 1));
