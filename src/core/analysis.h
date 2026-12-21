@@ -20,7 +20,8 @@ struct Analysis {
 };
 
 // Analyses the run. With autoPeaks the suggested windows are written into settings->peakWindows.
-// The DSC sign convention follows the file when it states one and `followFile` is set.
+// The DSC sign convention follows the file when it states one and `followFile` is set: do that once, when a run
+// is opened; afterwards pass false so the user's Exo up / Exo down choice stays (the mismatch is then a Warning).
 Analysis analyse(const Run &run, Settings *settings, bool followFile = true);
 
 // The results as plain text (CLI, File ▸ Save report).

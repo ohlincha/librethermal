@@ -30,6 +30,7 @@ int main(int argc, char **argv) {
     if (args.isEmpty()) return usage();
     const QString mode = args.takeFirst();
     QVector<QPair<Run, Settings>> runs;
+    QVector<bool> saved;   // our own run files keep their saved Exo up / down choice
     QString jsonOut;
     if (mode == "--json") {
         if (args.size() != 2) return usage();
@@ -48,10 +49,12 @@ int main(int argc, char **argv) {
             return 1;
         }
         runs << qMakePair(r, s);
+        saved << (!a.startsWith(QLatin1String("--")) && isRunFile(a));
     }
     if (runs.isEmpty()) return usage();
-    for (auto &[r, s] : runs) {
-        const Analysis a = analyse(r, &s);
+    for (int k = 0; k < runs.size(); ++k) {
+        auto &[r, s] = runs[k];
+        const Analysis a = analyse(r, &s, !saved[k]);
         if (!jsonOut.isEmpty()) {
             QString err;
             if (!writeRunFile(jsonOut, r, s, a, &err)) {

@@ -30,7 +30,8 @@ protected:
     void changeEvent(QEvent *e) override;
 
 private:
-    void setRun(const thermal::Run &run, const thermal::Settings &s);
+    // followFile: take the DSC sign convention from the file (a fresh export), not for our own saved runs
+    void setRun(const thermal::Run &run, const thermal::Settings &s, bool followFile = true);
     void fromWidgets();      // the widgets into run_ / settings_
     void toWidgets();        // settings_ / run_ into the widgets
     void analyse();
@@ -52,6 +53,7 @@ private:
     thermal::Settings settings_;
     thermal::Analysis analysis_;
     bool analysed_ = false, simulating_ = false, filling_ = false, refreshPending_ = false;
+    bool followFile_ = false;   // the next analysis takes the sign convention from the file (once per run)
     int played_ = 0;
     QTimer simTimer_;
 

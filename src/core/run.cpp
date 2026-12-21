@@ -155,6 +155,7 @@ QString unitCode(QString u) {
             if (perTime || b == QStringLiteral("°c") || b == QStringLiteral("c") || b == QStringLiteral("k")) return QStringLiteral("dtg");
         if ((a == QStringLiteral("w") && b == QStringLiteral("g")) || (a == QStringLiteral("mw") && b == QStringLiteral("mg")))
             return QStringLiteral("W/g");
+        if (a == QStringLiteral("mw") && b == QStringLiteral("g")) return QStringLiteral("mW/g");
         if (a == QStringLiteral("uv") && b == QStringLiteral("mg")) return QStringLiteral("uV");
         return u;
     }
@@ -189,12 +190,17 @@ Role roleOf(const QString &name, const QString &unit) {
     if (unit == QStringLiteral("C") || unit == QStringLiteral("K")) return Role::Temp;
     if (unit == QStringLiteral("s") || unit == QStringLiteral("min") || unit == QStringLiteral("h") || unit == QStringLiteral("ms"))
         return Role::Time;
-    if (unit == QStringLiteral("mW") || unit == QStringLiteral("W") || unit == QStringLiteral("W/g") || unit == QStringLiteral("uV"))
+    if (unit == QStringLiteral("mW") || unit == QStringLiteral("W") || unit == QStringLiteral("W/g") || unit == QStringLiteral("mW/g") ||
+        unit == QStringLiteral("uV"))
         return Role::HeatFlow;
-    if (unit == QStringLiteral("mg") || unit == QStringLiteral("g") || unit == QStringLiteral("ug")) return Role::Mass;
     if (has(name, {"heat flow", "heatflow", "dsc", "wärmestrom", "heat"}) || name == QStringLiteral("hf")) return Role::HeatFlow;
-    if (unit == QStringLiteral("%") || has(name, {"mass", "weight", "masse", "gewicht", "tga"}) || name == QStringLiteral("tg"))
-        return Role::Mass;
+    // humidity, purge gas and flows are never the sample's mass, whatever their unit (Humidity (%), Purge (%))
+    static const QRegularExpression notMass(QStringLiteral(R"(humid|feucht|\brh\b|r\.h\.|purge|spül|gas|flow|fluss|durchfluss|pressure|druck)"));
+    if (notMass.match(name).hasMatch()) return Role::None;
+    if (unit == QStringLiteral("mg") || unit == QStringLiteral("g") || unit == QStringLiteral("ug")) return Role::Mass;
+    // mass by its name only (a % column alone may be anything)
+    static const QRegularExpression massName(QStringLiteral(R"(mass|weight|masse|gewicht|tga|\btg\b|\bwt\b)"));
+    if (massName.match(name).hasMatch()) return Role::Mass;
     if (has(name, {"temp", "°c"}) || name == QStringLiteral("ts") || name == QStringLiteral("tr")) return Role::Temp;
     if (has(name, {"time", "zeit"}) || name == QStringLiteral("t")) return Role::Time;
     return Role::None;
@@ -302,7 +308,7 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
             for (const QString &s : l) {
                 const QString c = unitCode(QString(s).remove(u'[').remove(u']').remove(u'(').remove(u')'));
                 if (!s.isEmpty() && c.isEmpty()) return false;
-                if (!s.isEmpty() && !QStringList{"C", "K", "s", "min", "h", "ms", "mg", "g", "ug", "%", "mW", "W", "W/g", "uV",
+                if (!s.isEmpty() && !QStringList{"C", "K", "s", "min", "h", "ms", "mg", "g", "ug", "%", "mW", "W", "W/g", "mW/g", "uV",
                                                  "rate", "dtg"}.contains(c)) return false;
             }
             return !l.isEmpty();
@@ -319,10 +325,11 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
 
     // roles
     QVector<Role> role(fmt.fields, Role::None);
-    QStringList bare(fmt.fields), code(fmt.fields);
+    QStringList bare(fmt.fields), code(fmt.fields), raw(fmt.fields);
     int iT = -1, iTime = -1, iMass = -1, iHf = -1, iDtg = -1, iSeg = -1;
     for (int c = 0; c < fmt.fields; ++c) {
         const QString u = units[c].isEmpty() ? unitOf(names[c], &bare[c]) : (unitOf(names[c], &bare[c]), units[c]);
+        raw[c] = u;
         code[c] = unitCode(u);
         role[c] = roleOf(bare[c], code[c]);
         switch (role[c]) {
@@ -356,7 +363,7 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
             run->notes << QStringLiteral("Time unit not given; minutes assumed.");
         }
     }
-    double massScale = 1, massOffset = 0;
+    double massScale = 1, massOffset = 0, massSign = 1;
     if (iMass >= 0) {
         const QString u = code[iMass];
         run->massPercent = u == QStringLiteral("%");
@@ -364,19 +371,37 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
         if (u.isEmpty()) {
             run->notes << QStringLiteral("Mass unit not given; mg assumed.");
         }
-        if (run->massPercent && has(bare[iMass], {"change", "loss", "änderung"})) {
-            massOffset = 100;
-            run->notes << QStringLiteral("Mass given as a change in %; 100 % added.");
+        if (run->massPercent && has(bare[iMass], {"loss", "verlust"})) {
+            // a cumulative loss counts up from 0: mass = 100 − loss (a signed column, going negative, is a change)
+            double last = 0;
+            for (const QVector<double> &v : rows) last = v[iMass];
+            if (last < 0) {
+                massOffset = 100;
+                run->notes << QStringLiteral("Mass loss in % given with a sign (negative = loss); 100 % added.");
+            } else {
+                massOffset = 100, massSign = -1;
+                run->notes << QStringLiteral("Mass given as a loss in %; mass = 100 % − loss.");
+            }
+        } else if (run->massPercent && has(bare[iMass], {"change", "änderung", "delta"})) {
+            massOffset = 100;   // signed: negative = loss
+            run->notes << QStringLiteral("Mass given as a change in %; mass = 100 % + change.");
         }
     }
     double hfScale = 1;
     if (iHf >= 0) {
         const QString u = code[iHf];
-        run->heatFlowPerGram = u == QStringLiteral("W/g");
-        run->heatFlowArbitrary = u == QStringLiteral("uV") || u.isEmpty();
+        // normalised to mW (absolute) or W/g (per gram); µV and no unit stay uncalibrated
+        const bool known = u == QStringLiteral("mW") || u == QStringLiteral("W") || u == QStringLiteral("W/g") || u == QStringLiteral("mW/g");
+        run->heatFlowPerGram = u == QStringLiteral("W/g") || u == QStringLiteral("mW/g");
+        run->heatFlowArbitrary = !known;
         if (u == QStringLiteral("W")) hfScale = 1000;
-        if (run->heatFlowArbitrary)
+        if (u == QStringLiteral("mW/g")) hfScale = 1e-3;
+        if (u.isEmpty() || u == QStringLiteral("uV")) {
             run->notes << QStringLiteral("Heat flow in %1: not calibrated, so no enthalpy.").arg(u.isEmpty() ? QStringLiteral("unknown units") : QStringLiteral("µV"));
+        } else if (!known) {
+            run->heatFlowUnknownUnit = raw[iHf];
+            run->notes << QStringLiteral("Heat flow unit \"%1\" not known: no enthalpy.").arg(run->heatFlowUnknownUnit);
+        }
         if (has(names[iHf].toLower(), {"exo up", "endo down"})) run->exoUp = Stated::Yes;
         if (has(names[iHf].toLower(), {"exo down", "endo up"})) run->exoUp = Stated::No;
     }
@@ -387,7 +412,7 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
         const QVector<double> &v = rows[r];
         run->temp << v[iT] + tOff;
         if (iTime >= 0) run->time << v[iTime] * timeScale;
-        if (iMass >= 0) run->mass << v[iMass] * massScale + massOffset;
+        if (iMass >= 0) run->mass << massSign * v[iMass] * massScale + massOffset;
         if (iHf >= 0) run->heatFlow << v[iHf] * hfScale;
         if (iDtg >= 0) run->dtgFile << v[iDtg];
         segIds << (iSeg >= 0 ? int(v[iSeg]) : block[r]);

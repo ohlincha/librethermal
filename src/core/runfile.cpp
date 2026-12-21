@@ -49,6 +49,7 @@ QByteArray runToJson(const Run &run, const Settings &s, const Analysis &a) {
     if (run.hasHeatFlow())
         data["heatFlow"] = arr(run.heatFlow),
         data["heatFlowUnit"] = run.heatFlowArbitrary ? "arbitrary" : run.heatFlowPerGram ? "W/g" : "mW";
+    if (run.hasHeatFlow() && !run.heatFlowUnknownUnit.isEmpty()) data["heatFlowUnitInFile"] = run.heatFlowUnknownUnit;
     QJsonArray segs;
     for (const Segment &g : run.segments)
         segs.append(QJsonObject{{"begin", g.begin}, {"end", g.end}, {"type", typeName(g.type)}, {"rate_K_min", numv(g.rate)},
@@ -128,6 +129,7 @@ bool runFromJson(const QByteArray &json, Run *run, Settings *s, QString *error) 
     run->heatFlow = vec(d["heatFlow"]);
     run->heatFlowPerGram = d["heatFlowUnit"].toString() == "W/g";
     run->heatFlowArbitrary = d["heatFlowUnit"].toString() == "arbitrary";
+    run->heatFlowUnknownUnit = d["heatFlowUnitInFile"].toString();
     const int n = run->size();
     if (n == 0 || (!run->time.isEmpty() && run->time.size() != n) || (!run->mass.isEmpty() && run->mass.size() != n) ||
         (!run->heatFlow.isEmpty() && run->heatFlow.size() != n) || (run->mass.isEmpty() && run->heatFlow.isEmpty())) {

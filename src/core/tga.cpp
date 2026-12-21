@@ -164,8 +164,9 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
         rmax = std::max(rmax, rate[i]);
     }
     const double sigma = std::isfinite(r.dtgNoise) ? r.dtgNoise : 0;
-    // a step starts where the rate passes 3 sigma and extends while it stays above 1 sigma (and 1 % of the largest)
-    const double seed = std::max({3 * sigma, 0.01 * rmax, 1e-9}), low = std::max({sigma, 0.01 * rmax, 1e-9});
+    // a step starts where the rate passes 3 sigma and extends while it stays above 1 sigma (and 2 % of the largest:
+    // the far tail of a broad step is not an overlap; the seed is never below the low level)
+    const double low = std::max({sigma, 0.02 * rmax, 1e-9}), seed = std::max(3 * sigma, low);
     const int wK10 = std::max(3, int(std::lround(10 / dTp)));
     for (int i = a + edge; i < b - edge;) {
         if (rate[i] <= seed) {

@@ -302,7 +302,7 @@ void testChecks() {
     }
     {   // DTG noise comparable to the step
         std::mt19937 rng(3);
-        std::normal_distribution<double> noise(0, 0.004);
+        std::normal_distribution<double> noise(0, 0.008);
         const Run r = runOf(tgaProgramme(0, 30, 700, 10, [&](double T) { return 10 * (1 - 0.01 * logistic(T, 400, 15)) + noise(rng); }, 1));
         Settings s;
         const Analysis a = analyse(r, &s);
@@ -355,6 +355,125 @@ void testJson() {
     QString err;
     check(!runFromJson("{\"format\":\"other\"}", &r, &s, &err), "foreign JSON rejected");
 }
+
+// review fixes (2026-12-21): units, mass columns, sign convention, cooling scans, sigmoidal baseline
+QByteArray dscExport(const char *hfHeader, double scale, double mass = 5) {
+    // endothermic peak of 80 J/g at 150 °C, 10 K/min; heat flow in W/g times `scale` (× mass for absolute units)
+    QByteArray f = "Sample mass: " + QByteArray::number(mass) + " mg\nExo Down\nTime (s),Temperature (°C)," + hfHeader + "\n";
+    const double beta = 10.0 / 60;
+    for (double t = 0; t <= 1200; t += 0.5) {
+        const double T = 50 + beta * t;
+        const double q = 0.1 + 80 * beta * std::exp(-0.5 * (T - 150) * (T - 150) / 16) / (4 * std::sqrt(2 * kPi));
+        f += loc(t, 1, false) + "," + loc(T, 4, false) + "," + QByteArray::number(q * scale, 'g', 10) + "\n";
+    }
+    return f;
+}
+
+void testFixes() {
+    {   // heat-flow units: all normalised; enthalpy 80 J/g whichever unit
+        const struct { const char *head; double scale; bool perGram; } cases[] = {
+            {"Heat Flow (mW)", 5, false}, {"Heat Flow (W)", 5e-3, false}, {"Heat Flow (mW/mg)", 1, true},
+            {"Heat Flow (mW/g)", 1000, true}, {"Heat Flow (W/g)", 1, true}};
+        for (const auto &c : cases) {
+            Run r;
+            QString err;
+            check(readTextData(dscExport(c.head, c.scale), "u", &r, &err), c.head);
+            check(r.heatFlowPerGram == c.perGram && !r.heatFlowArbitrary && r.heatFlowUnknownUnit.isEmpty(), c.head);
+            DscSettings s;
+            s.exoUp = false;
+            const DscPeak p = analysePeak(r, Window{0, 120, 180}, s);
+            near(p.enthalpy, 80, 0.8, c.head);
+        }
+        Run uv, odd;
+        QString err;
+        check(readTextData(dscExport("DSC (µV)", 100), "uv", &uv, &err) && uv.heatFlowArbitrary && uv.heatFlowUnknownUnit.isEmpty(), "µV uncalibrated");
+        check(readTextData(dscExport("Heat Flow (cal/s)", 1), "odd", &odd, &err) && odd.heatFlowArbitrary && odd.heatFlowUnknownUnit == "cal/s",
+              "unknown heat-flow unit kept");
+        Settings s;
+        const Analysis a = analyse(odd, &s);
+        check(hasFinding(a.findings, Finding::Warning, "not known"), "unknown unit: a warning");
+        for (const DscPeak &p : a.peaks) check(!std::isfinite(p.enthalpy), "unknown unit: no enthalpy");
+    }
+    {   // mass loss counts up (100 − loss); mass change is signed (100 + change)
+        for (const char *head : {"Mass Loss (%)", "Mass Change (%)"}) {
+            const bool loss = QByteArray(head).contains("Loss");
+            QByteArray f = QByteArray("Time (s),Temperature (°C),") + head + "\n";
+            for (int i = 0; i < 300; ++i) f += loc(i * 6, 0, false) + "," + loc(30 + i, 1, false) + "," + loc((loss ? 1 : -1) * i * 0.01, 3, false) + "\n";
+            Run r;
+            QString err;
+            check(readTextData(f, "m", &r, &err) && r.massPercent, head);
+            near(r.mass.first(), 100, 1e-9, head);
+            near(r.mass.last(), 100 - 2.99, 1e-9, head);
+        }
+    }
+    {   // a humidity column in % never becomes the mass
+        for (const char *massHead : {"Mass (%)", "Weight (mg)", "TG (%)"}) {
+            QByteArray f = QByteArray("Time (s),Temperature (°C),Humidity (%),Purge (%),") + massHead + "\n";
+            for (int i = 0; i < 300; ++i) f += loc(i * 6, 0, false) + "," + loc(30 + i, 1, false) + ",45.0,50.0," + loc(10 - i * 0.001, 4, false) + "\n";
+            Run r;
+            QString err;
+            check(readTextData(f, "h", &r, &err) && r.hasMass(), massHead);
+            near(r.mass.first(), 10, 1e-9, "mass column, not humidity");
+        }
+        QByteArray f = "Time (s),Temperature (°C),Humidity (%),Heat Flow (mW)\n";
+        for (int i = 0; i < 300; ++i) f += loc(i * 6, 0, false) + "," + loc(30 + i, 1, false) + ",45.0,0.5\n";
+        Run r;
+        QString err;
+        check(readTextData(f, "h2", &r, &err) && !r.hasMass() && r.hasHeatFlow(), "humidity alone is no mass");
+    }
+    {   // the user's sign convention stays on reanalysis; the mismatch is a warning
+        Run r = simulateDsc();   // states exo up
+        Settings s;
+        s.dsc.exoUp = false;
+        const Analysis a = analyse(r, &s, false);
+        check(!s.dsc.exoUp, "user's exo down kept");
+        check(hasFinding(a.findings, Finding::Warning, "swapped"), "convention mismatch warned");
+    }
+    {   // a cooling-only DSC scan: no Stop; crystallisation Tg in scan order (onset above endset)
+        Run g;
+        g.heatFlowPerGram = true;
+        g.sampleMass = 5;
+        g.exoUp = Stated::No;
+        const double beta = 10.0 / 60;
+        for (double t = 0; t <= 900; t += 0.5) {
+            const double T = 160 - beta * t;
+            g.time << t, g.temp << T, g.heatFlow << -(0.05 + 0.0005 * T + 0.3 * beta * logistic(T, 100, 1.5));
+        }
+        detectSegments(&g);
+        check(g.segments.size() == 1 && g.segments[0].type == SegmentType::Cooling, "cooling-only run");
+        check(!hasFinding(checkRun(g, 2), Finding::Stop, "segment"), "cooling DSC: no Stop");
+        DscSettings gs;
+        gs.exoUp = false;
+        const GlassTransition tg = analyseGlass(g, Window{0, 70, 130}, gs);
+        check(tg.ok, "cooling Tg found");
+        near(tg.midpoint, 100, 0.5, "cooling Tg midpoint");
+        check(tg.onset > tg.midpoint && tg.midpoint > tg.endset, "cooling Tg: onset (first in scan) above endset", tg.onset, tg.endset);
+        Run tgaCool = g;
+        tgaCool.mass = QVector<double>(g.size(), 10.0);
+        check(hasFinding(checkRun(tgaCool, 2), Finding::Stop, "heating"), "TGA still needs heating");
+    }
+    {   // sigmoidal baseline over time: uneven sampling gives the same enthalpy
+        auto run = [](bool uneven) {
+            Run r;
+            r.heatFlowPerGram = true;
+            const double beta = 10.0 / 60;
+            for (double t = 0; t <= 1200;) {
+                const double T = 50 + beta * t;
+                const double step = 0.2 * 0.5 * std::erfc(-(T - 150) / (4 * std::sqrt(2.0)));   // baseline shift ∝ area passed
+                r.time << t, r.temp << T;
+                r.heatFlow << 0.1 + step + 80 * beta * std::exp(-0.5 * (T - 150) * (T - 150) / 16) / (4 * std::sqrt(2 * kPi));
+                t += uneven && T < 150 ? 0.25 : uneven ? 2 : 0.5;
+            }
+            detectSegments(&r);
+            return r;
+        };
+        DscSettings s;
+        s.exoUp = false, s.baseline = BaselineKind::Sigmoidal;
+        const DscPeak even = analysePeak(run(false), Window{0, 120, 180}, s), odd = analysePeak(run(true), Window{0, 120, 180}, s);
+        near(even.enthalpy, 80, 1.2, "sigmoidal baseline on a stepped baseline");
+        near(odd.enthalpy, 80, 1.2, "sigmoidal baseline, uneven sampling");
+    }
+}
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -364,6 +483,7 @@ int main(int argc, char **argv) {
     testDsc();
     testChecks();
     testJson();
+    testFixes();
     if (failures) {
         std::printf("%d failures\n", failures);
         return 1;

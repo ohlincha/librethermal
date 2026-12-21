@@ -96,6 +96,13 @@ DscPeak analysePeak(const Run &run, const Window &w, const DscSettings &s) {
     const double e0 = meanAround(e, i0, g.begin, g.end - 1), e1 = meanAround(e, i1, g.begin, g.end - 1);
     QVector<double> B(m);
     for (int k = 0; k < m; ++k) B[k] = e0 + (e1 - e0) * (T[i0 + k] - T[i0]) / (T[i1] - T[i0]);
+    // time of every point: the file's, or from the scan rate (the area is over time, not over points)
+    QVector<double> t;
+    if (run.hasTime()) t = run.time;
+    else if (std::isfinite(g.rate) && std::abs(g.rate) > 0) {
+        t.resize(run.size());
+        for (int i = 0; i < run.size(); ++i) t[i] = T[i] / (g.rate / 60);
+    }
     if (s.baseline == BaselineKind::Sigmoidal) {
         // the tangents before and after the window, weighted by the share of the peak area passed (iterated)
         const int k5 = pointsFor(run, i0, i1, 5);
@@ -104,7 +111,11 @@ DscPeak analysePeak(const Run &run, const Window &w, const DscSettings &s) {
         if (!post.valid() || g.end - 1 - i1 < 3) post = Line{e1, 0};
         for (int it = 0; it < 8; ++it) {
             QVector<double> cum(m, 0.0);
-            for (int k = 1; k < m; ++k) cum[k] = cum[k - 1] + 0.5 * (std::abs(e[i0 + k] - B[k]) + std::abs(e[i0 + k - 1] - B[k - 1]));
+            for (int k = 1; k < m; ++k) {
+                // over time; without a time, over temperature (the same at a constant rate)
+                const double dx = t.isEmpty() ? std::abs(T[i0 + k] - T[i0 + k - 1]) : std::abs(t[i0 + k] - t[i0 + k - 1]);
+                cum[k] = cum[k - 1] + 0.5 * (std::abs(e[i0 + k] - B[k]) + std::abs(e[i0 + k - 1] - B[k - 1])) * dx;
+            }
             const double tot = cum.last();
             if (!(tot > 0)) break;
             for (int k = 0; k < m; ++k) {
@@ -141,12 +152,6 @@ DscPeak analysePeak(const Run &run, const Window &w, const DscSettings &s) {
     if (trail >= 0 && std::abs(sl[trail - i0]) > 0) p.endset = T[trail] - d[trail] / sl[trail - i0];
 
     // area over time
-    QVector<double> t;
-    if (run.hasTime()) t = run.time;
-    else if (std::isfinite(g.rate) && std::abs(g.rate) > 0) {
-        t.resize(run.size());
-        for (int i = 0; i < run.size(); ++i) t[i] = T[i] / (g.rate / 60);
-    }
     if (t.isEmpty()) {
         p.error = QStringLiteral("No time column and no heating rate: no enthalpy.");
     } else if (run.heatFlowArbitrary) {
@@ -193,7 +198,7 @@ GlassTransition analyseGlass(const Run &run, const Window &w, const DscSettings 
     }
     const Line tangent{e[inf] - sl[inf - i0] * T[inf], sl[inf - i0]};
     const double a = crossing(pre, tangent), b = crossing(post, tangent);
-    gt.onset = std::min(a, b), gt.endset = std::max(a, b);
+    gt.onset = a, gt.endset = b;   // in scan order: on cooling the onset is the higher temperature
     // midpoint: the curve halfway between the two extrapolated lines
     for (int i = i0 + 1; i <= i1; ++i) {
         const double f0 = e[i - 1] - 0.5 * (pre.at(T[i - 1]) + post.at(T[i - 1]));

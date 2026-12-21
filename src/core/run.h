@@ -34,7 +34,8 @@ struct Run {
     bool massPercent = false;
     QVector<double> heatFlow;   // mW, or W/g when heatFlowPerGram
     bool heatFlowPerGram = false;
-    bool heatFlowArbitrary = false;   // µV or no unit: not calibrated, no enthalpy
+    bool heatFlowArbitrary = false;   // µV, no unit or an unknown unit: not calibrated, no enthalpy
+    QString heatFlowUnknownUnit;      // the file's heat-flow unit when it is not one we know (a Warning; no enthalpy)
     QVector<double> dtgFile;    // a derivative column as exported (not used for analysis; ours is recomputed)
     QString dtgUnit;
     double sampleMass = NAN;    // mg (from the header or entered)

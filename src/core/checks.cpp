@@ -34,9 +34,14 @@ Findings checkRun(const Run &run, double minSampleMg) {
                         .arg(run.sampleMass, 0, 'g', 3).arg(minSampleMg, 0, 'g', 3),
                     QStringLiteral("Use more sample if the material allows, and repeat the run to see the scatter."));
 
-    if (mainHeating(run) < 0)
+    // TGA steps are looked for on heating; a DSC run may be a cooling scan alone (crystallisation)
+    const bool scan = std::any_of(run.segments.begin(), run.segments.end(), [](const Segment &g) { return g.type != SegmentType::Isothermal; });
+    if (run.hasMass() && mainHeating(run) < 0)
         out << make(Finding::Stop, QStringLiteral("The run has no heating segment."),
                     QStringLiteral("Open a run with a heating ramp; check that the temperature column is the sample temperature."));
+    else if (!run.hasMass() && !scan)
+        out << make(Finding::Stop, QStringLiteral("The run has no heating or cooling segment."),
+                    QStringLiteral("Open a run with a temperature scan; check that the temperature column is the sample temperature."));
 
     if (!run.hasTime()) {
         out << make(Finding::Note, QStringLiteral("No time column: the heating rate is unknown."),
@@ -125,7 +130,10 @@ Findings checkDsc(const Run &run, const QVector<DscPeak> &peaks, const QVector<G
                     QStringLiteral("The file says exo %1, but exo %2 is used: endothermic and exothermic are swapped.")
                         .arg(run.exoUp == Stated::Yes ? "up" : "down", s.exoUp ? "up" : "down"),
                     QStringLiteral("Use the file's convention unless you know it is wrong."));
-    if (run.heatFlowArbitrary)
+    if (!run.heatFlowUnknownUnit.isEmpty())
+        out << make(Finding::Warning, QStringLiteral("Heat flow unit \"%1\" not known: temperatures only, no enthalpy.").arg(run.heatFlowUnknownUnit),
+                    QStringLiteral("Export the heat flow in mW, W, mW/mg, mW/g or W/g."));
+    else if (run.heatFlowArbitrary)
         out << make(Finding::Note, QStringLiteral("The heat flow is not calibrated (µV or no unit): temperatures only, no enthalpy."),
                     QStringLiteral("Export the calibrated heat flow (mW or W/g)."));
     for (const DscPeak &p : peaks) {

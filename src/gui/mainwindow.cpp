@@ -378,9 +378,13 @@ void MainWindow::fillSegments() {
     }
 }
 
-void MainWindow::setRun(const Run &run, const Settings &s) {
+void MainWindow::setRun(const Run &run, const Settings &s, bool followFile) {
+    // the old analysis belongs to the old run: drop it before anything (a mode change) refreshes the plot
+    analysis_ = Analysis{};
+    analysed_ = false;
     run_ = run;
     settings_ = s;
+    followFile_ = followFile;
     toWidgets();
     if (run_.hasMass()) modes_->setCurrentRow(0);
     else modes_->setCurrentRow(1);
@@ -393,10 +397,11 @@ void MainWindow::analyse() {
         refresh();
         return;
     }
-    analysis_ = thermal::analyse(run_, &settings_);
+    analysis_ = thermal::analyse(run_, &settings_, followFile_ && !simulating_);
+    if (!simulating_) followFile_ = false;   // from now on the user's Exo up / Exo down choice stays
     analysed_ = true;
     filling_ = true;
-    exo_->setCurrentIndex(settings_.dsc.exoUp ? 0 : 1);   // the file's convention, when it states one
+    exo_->setCurrentIndex(settings_.dsc.exoUp ? 0 : 1);   // the file's convention, the first time
     filling_ = false;
     refresh();
 }
@@ -480,7 +485,7 @@ void MainWindow::plotTga() {
     QVector<Plot::Series> ss;
     Plot::Series m;
     m.line = true, m.markers = false, m.color = t.accent, m.label = QStringLiteral("Mass");
-    const bool done = analysed_ && analysis_.tga.ok && !simulating_;
+    const bool done = analysed_ && analysis_.tga.ok && !simulating_ && analysis_.tga.massPct.size() == run_.size();
     const double ref = run_.mass.first();
     for (int i = 0; i < run_.size(); ++i) m.pts << QPointF(run_.temp[i], done ? analysis_.tga.massPct[i] : run_.mass[i] / ref * 100);
     ss << m;
@@ -606,7 +611,9 @@ void MainWindow::startSimulation() {
     settings_ = Settings{};
     played_ = 0;
     simulating_ = true;
+    analysis_ = Analysis{};
     analysed_ = false;
+    followFile_ = true;
     toWidgets();
     modes_->setCurrentRow(k == 2 ? 1 : 0);
     simTimer_.start();
@@ -660,7 +667,7 @@ void MainWindow::openFile(const QString &path) {
         return;
     }
     QSettings().setValue("dir", QFileInfo(path).absolutePath());
-    setRun(r, s);
+    setRun(r, s, !isRunFile(path));
 }
 
 void MainWindow::showExample(int which) {

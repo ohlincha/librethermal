@@ -13,7 +13,11 @@ QVector<double> savitzkyGolay(const QVector<double> &y, int window, int order, i
 struct TgaSettings {
     bool refAtTemperature = false;   // mass in % of the mass at refTemp (e.g. after drying) instead of the first point
     double refTemp = 120;            // °C, on the first heating segment
-    double dtgWindowK = 5;           // Savitzky–Golay window, in K of the heating segment
+    // Savitzky–Golay window, in K of the heating segment. 10 K: on the simulated LFP run (1 point per 1/6 K,
+    // 0.015 % mass noise) 5 K left DTG noise at ~2 % of the largest peak, visibly ragged; 10 K cuts it to ~0.7 %
+    // while staying well under the width of a typical decomposition step (some 30 K at 10 K/min), so peak
+    // temperatures move by < 2 K and neighbouring steps (water/binder/carbon, 100+ K apart) are not merged.
+    double dtgWindowK = 10;
     int dtgOrder = 2;
     double minStepPct = 0.5;         // smaller steps are not reported
     double minSampleMg = 5;          // the sample-mass check (a setting, not a standard's limit)
