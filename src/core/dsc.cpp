@@ -199,14 +199,24 @@ GlassTransition analyseGlass(const Run &run, const Window &w, const DscSettings 
     const Line tangent{e[inf] - sl[inf - i0] * T[inf], sl[inf - i0]};
     const double a = crossing(pre, tangent), b = crossing(post, tangent);
     gt.onset = a, gt.endset = b;   // in scan order: on cooling the onset is the higher temperature
-    // midpoint: the curve halfway between the two extrapolated lines
+    // midpoint: the curve halfway between the two extrapolated lines, the crossing nearest the inflection (the
+    // lines may also meet elsewhere in the window, where the curve sits on both and the step is zero)
+    int best = -1;
     for (int i = i0 + 1; i <= i1; ++i) {
         const double f0 = e[i - 1] - 0.5 * (pre.at(T[i - 1]) + post.at(T[i - 1]));
         const double f1 = e[i] - 0.5 * (pre.at(T[i]) + post.at(T[i]));
-        if ((f0 <= 0 && f1 > 0) || (f0 >= 0 && f1 < 0)) {
+        if (((f0 <= 0 && f1 > 0) || (f0 >= 0 && f1 < 0)) && (best < 0 || std::abs(i - inf) < std::abs(best - inf))) {
+            best = i;
             gt.midpoint = T[i - 1] + (T[i] - T[i - 1]) * f0 / (f0 - f1);
-            break;
         }
+    }
+    // the noise about the line before the step: a step not clearly above it is no glass transition
+    QVector<double> res;
+    for (int i = i0; i < i0 + edge; ++i) res << e[i] - pre.at(T[i]);
+    const double noise = robustSigma(res);
+    if (std::isfinite(gt.midpoint) && !(std::abs(post.at(gt.midpoint) - pre.at(gt.midpoint)) > std::max(5 * noise, 1e-12))) {
+        gt.error = QStringLiteral("No heat-flow step at the midpoint (ΔCp about zero): no glass transition in the window.");
+        gt.midpoint = NAN;
     }
     if (std::isfinite(gt.midpoint)) {
         gt.step = post.at(gt.midpoint) - pre.at(gt.midpoint);

@@ -60,6 +60,7 @@ private:
     QListWidget *modes_ = nullptr;
     QStackedWidget *modeSettings_ = nullptr;
     QComboBox *refKind_ = nullptr, *exo_ = nullptr, *baseline_ = nullptr, *simKind_ = nullptr, *blank_ = nullptr;
+    QComboBox *tgSeg_ = nullptr;   // the heating or cooling segment a glass-transition window is added to
     QDoubleSpinBox *refTemp_ = nullptr, *dtgWindow_ = nullptr, *minStep_ = nullptr, *tgFrom_ = nullptr, *tgTo_ = nullptr, *mass_ = nullptr;
     QPushButton *addTg_ = nullptr, *removeTg_ = nullptr, *simulate_ = nullptr, *stop_ = nullptr, *clear_ = nullptr;
     QListWidget *tgList_ = nullptr;

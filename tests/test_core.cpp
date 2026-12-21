@@ -474,6 +474,126 @@ void testFixes() {
         near(odd.enthalpy, 80, 1.2, "sigmoidal baseline, uneven sampling");
     }
 }
+
+// second review (2026-12-21): local step detection, Tg midpoint, unit annotations, metadata, short ramps, columns
+void testReview2() {
+    auto runOf = [](const Prog &p) {
+        Run r;
+        r.time = p.t, r.temp = p.T, r.mass = p.m, r.sampleMass = p.m.first(), r.blankCorrected = Stated::Yes;
+        detectSegments(&r);
+        for (Segment &g : r.segments) g.atmosphere = Atmosphere::Inert;
+        return r;
+    };
+    for (double noiseMg : {0.0, 0.0015}) {   // a 1.5 % water step beside a sharp 50 % decomposition
+        std::mt19937 rng(5);
+        std::normal_distribution<double> noise(0, 1);
+        const Run r = runOf(tgaProgramme(0, 30, 700, 10, [&](double T) {
+            return 10 * (1 - 0.015 * logistic(T, 100, 12) - 0.5 * logistic(T, 400, 6)) + noiseMg * noise(rng);
+        }, 1));
+        Settings s;
+        const Analysis a = analyse(r, &s);
+        check(a.tga.steps.size() == 2, "water step beside a large one found", a.tga.steps.size());
+        if (a.tga.steps.size() == 2) {
+            near(a.tga.steps[0].lossPct, 1.5, 0.05, "small step loss not cut");
+            near(a.tga.steps[0].peakT, 100, 2, "small step peak");
+            near(a.tga.steps[1].lossPct, 50, 0.5, "large step loss");
+            check(!a.tga.steps[1].overlapsPrevious, "separate steps, no overlap");
+        }
+        check(!hasFinding(a.findings, Finding::Warning, "drift"), "water step not taken as drift");
+    }
+    {   // the simulated LFP run in air: three separate steps, no false overlap
+        Settings s;
+        const Analysis a = analyse(simulateTga(Atmosphere::Air), &s);
+        check(a.tga.steps.size() == 3 && !hasFinding(a.findings, Finding::Warning, "overlap"), "LFP: three steps, no overlap", a.tga.steps.size());
+    }
+    {   // Tg where the glass and liquid lines cross inside the window (at 60 °C): the midpoint is the real one
+        Run g;
+        g.heatFlowPerGram = true;
+        g.sampleMass = 5;
+        const double beta = 10.0 / 60;
+        for (double t = 0; t <= 900; t += 0.5) {
+            const double T = 40 + beta * t;
+            const double pre = 0.05 + 0.002 * T, post = 0.05 + 0.002 * T + beta * (0.2 + 0.005 * (T - 100));
+            const double f = logistic(T, 100, 1.5);
+            g.time << t, g.temp << T, g.heatFlow << (1 - f) * pre + f * post;
+        }
+        detectSegments(&g);
+        DscSettings gs;
+        gs.exoUp = false;
+        const GlassTransition tg = analyseGlass(g, Window{0, 50, 150}, gs);
+        check(tg.ok, "Tg with crossing lines found");
+        near(tg.midpoint, 100, 1, "Tg midpoint near the inflection, not the line crossing");
+        near(tg.deltaCp, 0.2, 0.03, "dCp at the midpoint");
+        // no step at all: refused
+        Run flat = g;
+        for (int i = 0; i < flat.size(); ++i) flat.heatFlow[i] = 0.05 + 0.002 * flat.temp[i] + 1e-4 * std::sin(i * 0.7);
+        const GlassTransition none = analyseGlass(flat, Window{0, 50, 150}, gs);
+        check(!none.ok, "no step: no glass transition");
+    }
+    {   // unit annotations after the unit
+        const struct { const char *head; bool perGram; bool exoUp; } hf[] = {
+            {"Heat Flow (mW) (exo up)", false, true}, {"\"Heat Flow (W/g, exo up)\"", true, true}};   // quoted: a comma inside
+        for (const auto &c : hf) {
+            QByteArray f = QByteArray("Time (min) (elapsed),Temperature (°C),Mass (%) (corrected),") + c.head + "\n";
+            for (int i = 0; i < 300; ++i) f += loc(i / 10.0, 2, false) + "," + loc(30 + i, 1, false) + "," + loc(100 - i * 0.001, 4, false) + ",0.5\n";
+            Run r;
+            QString err;
+            check(readTextData(f, "ann", &r, &err), c.head);
+            check(!r.heatFlowArbitrary && r.heatFlowPerGram == c.perGram && r.heatFlowUnknownUnit.isEmpty(), "calibrated unit despite annotation");
+            check(r.exoUp == Stated::Yes, "exo up from the annotation");
+            check(r.massPercent, "mass % despite annotation");
+            if (r.time.size() > 10) near(r.time[10], 60, 1e-9, "minutes despite annotation");
+        }
+    }
+    {   // metadata: pan size, column header, numeric correction values
+        QByteArray f = "Pan size: 40 uL\nStep size: 0.5 K\nBaseline: 0.05 mW\nTemperature correction: 0.2 K\n"
+                       "Sample Mass (mg),T1 (°C),Time (s)\n";
+        for (int i = 0; i < 300; ++i) f += loc(10 - i * 0.001, 4, false) + "," + loc(30 + i, 1, false) + "," + loc(i * 6, 0, false) + "\n";
+        Run r;
+        QString err;
+        check(readTextData(f, "meta", &r, &err), "metadata read");
+        near(r.sampleMass, 10, 1e-9, "sample mass from the first point, not from size or header");
+        check(r.blankCorrected == Stated::Unknown, "numbers say nothing about the blank");
+        QByteArray g = "Sample weight: 7.5\nBuoyancy correction: yes\nTime (s),Temperature (°C),Mass (mg)\n";
+        for (int i = 0; i < 300; ++i) g += loc(i * 6, 0, false) + "," + loc(30 + i, 1, false) + "," + loc(7.5, 4, false) + "\n";
+        Run q;
+        check(readTextData(g, "meta2", &q, &err) && q.blankCorrected == Stated::Yes, "explicit yes");
+        check(q.notes.join(" ").contains("first mass"), "sample mass without a unit not taken");
+    }
+    {   // short fast ramps are segments of their own
+        Run r;
+        double t = 0, T = 25;
+        auto add = [&](double dur, double rate) {   // rate K/min, 0.5 s steps
+            for (double s = 0; s < dur; s += 0.5, t += 0.5) r.time << t, r.temp << T, r.heatFlow << 0.1, T += rate / 120;
+        };
+        add(15, 0);      // hold
+        add(50, 100);    // 100 K/min ramp, 83 K in 50 s
+        add(15, 0);
+        add(50, -100);   // fast cooling
+        detectSegments(&r);
+        int heat = 0, cool = 0;
+        for (const Segment &g : r.segments) heat += g.type == SegmentType::Heating, cool += g.type == SegmentType::Cooling;
+        check(heat == 1 && cool == 1, "fast short ramps kept", r.segments.size());
+        check(mainHeating(r) >= 0, "a heating segment found");
+    }
+    {   // column choice: whole words, absolute mass first, calibrated heat flow first
+        QByteArray f = "Sample mass: 10 mg\nTime (s),Temperature (°C),Heater Power (%),DSC,Calibrated Heat Flow (mW),Mass Loss (mg),Mass (%)\n";
+        for (int i = 0; i < 300; ++i)
+            f += loc(i * 6, 0, false) + "," + loc(30 + i, 1, false) + ",40,123,0.5," + loc(i * 0.001, 4, false) + "," + loc(100 - i * 0.01, 4, false) + "\n";
+        Run r;
+        QString err;
+        check(readTextData(f, "cols", &r, &err), "columns read");
+        check(r.massPercent, "Mass (%) before Mass Loss (mg)");
+        near(r.mass.first(), 100, 1e-9, "absolute mass column");
+        check(!r.heatFlowArbitrary && !r.heatFlow.isEmpty(), "calibrated heat flow chosen");
+        if (!r.heatFlow.isEmpty()) near(r.heatFlow.first(), 0.5, 1e-9, "the mW column, not DSC or heater power");
+        QByteArray g = "Sample mass: 10 mg\nTime (s),Temperature (°C),Mass Loss (mg)\n";
+        for (int i = 0; i < 300; ++i) g += loc(i * 6, 0, false) + "," + loc(30 + i, 1, false) + "," + loc(i * 0.001, 4, false) + "\n";
+        Run q;
+        check(readTextData(g, "loss-mg", &q, &err) && q.hasMass(), "mass loss in mg read");
+        if (q.hasMass()) near(q.mass.last(), 10 - 0.299, 1e-9, "mass = sample mass - loss");
+    }
+}
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -484,6 +604,7 @@ int main(int argc, char **argv) {
     testChecks();
     testJson();
     testFixes();
+    testReview2();
     if (failures) {
         std::printf("%d failures\n", failures);
         return 1;

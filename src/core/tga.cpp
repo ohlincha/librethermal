@@ -158,52 +158,60 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
     // steps: regions where the DTG mass-loss rate stays above its low level, split at valleys between peaks
     const int a = S.begin, b = S.end, edge = w / 2;
     QVector<double> rate(n, 0.0);
-    double rmax = 0;
-    for (int i = a + edge; i < b - edge; ++i) {
-        rate[i] = std::isfinite(r.dtg[i]) ? -r.dtg[i] : 0;
-        rmax = std::max(rmax, rate[i]);
-    }
+    for (int i = a + edge; i < b - edge; ++i) rate[i] = std::isfinite(r.dtg[i]) ? -r.dtg[i] : 0;
     const double sigma = std::isfinite(r.dtgNoise) ? r.dtgNoise : 0;
-    // a step starts where the rate passes 3 sigma and extends while it stays above 1 sigma (and 2 % of the largest:
-    // the far tail of a broad step is not an overlap; the seed is never below the low level)
-    const double low = std::max({sigma, 0.02 * rmax, 1e-9}), seed = std::max(3 * sigma, low);
+    // A region starts where the rate passes 3 sigma and extends while it stays above 1 sigma (noise only, so a
+    // small step beside a large one is found too). Inside a region each DTG peak is a step whose ends are where the
+    // rate falls to 2 % of its own peak (or to the noise), i.e. back to its local baseline. Two neighbouring peaks
+    // are separate steps when the DTG between them drops to 5 % of the smaller peak (or the noise); otherwise they
+    // overlap and are split at the valley, or, with a shallow valley, are one step with a shoulder.
+    const double seed = std::max(3 * sigma, 1e-9), lowR = std::max(sigma, 1e-9);
     const int wK10 = std::max(3, int(std::lround(10 / dTp)));
-    for (int i = a + edge; i < b - edge;) {
+    const int hi = b - edge;   // the last usable point + 1
+    // from p in direction dir while the rate stays above lv (a dip shorter than half the window is noise); the first
+    // point at or below lv, or the limit
+    auto walk = [&](int p, int dir, int limit, double lv) {
+        int i = p;
+        while (i != limit) {
+            const int nx = i + dir;
+            if (rate[nx] > lv) {
+                i = nx;
+                continue;
+            }
+            int j = nx, cnt = 0;
+            while (j != limit && rate[j] <= lv && cnt < w / 2) j += dir, ++cnt;
+            if (j != limit && rate[j] > lv && cnt < w / 2) {
+                i = j;
+                continue;
+            }
+            return nx;
+        }
+        return limit;
+    };
+    for (int i = a + edge; i < hi;) {
         if (rate[i] <= seed) {
             ++i;
             continue;
         }
-        int i0 = i;
-        while (i0 > a + edge && rate[i0 - 1] > low) --i0;
-        i0 = std::max(a, i0 - 1);
+        int i0 = walk(i, -1, a + edge, lowR);
+        i0 = std::max(a, i0 - (i0 > a + edge ? 0 : 1));
         if (!r.steps.isEmpty() && i0 < r.steps.last().to) i0 = r.steps.last().to;
-        int i1 = i;
-        // a dip below the low level shorter than half the window is noise, not the end of the step
-        while (i1 < b - edge) {
-            if (rate[i1] > low) {
-                ++i1;
-                continue;
-            }
-            int j = i1;
-            while (j < std::min(b - edge, i1 + w / 2) && rate[j] <= low) ++j;
-            if (j < b - edge && rate[j] > low) {
-                i1 = j;
-                continue;
-            }
-            break;
-        }
-        i = i1;
-        // peaks in [i0, i1)
+        const int i1 = std::min(walk(i, +1, hi - 1, lowR), b - 1);
+        i = std::max(i + 1, i1 + 1);
+        // peaks in [i0, i1]
         QVector<int> pk;
-        for (int j = i0 + 1; j < i1 - 1; ++j)
-            if (rate[j] >= rate[j - 1] && rate[j] > rate[j + 1]) pk << j;
-        if (pk.isEmpty()) pk << int(std::max_element(rate.begin() + i0, rate.begin() + i1) - rate.begin());
+        for (int j = i0 + 1; j < i1; ++j)
+            if (rate[j] >= rate[j - 1] && rate[j] > rate[j + 1] && rate[j] > seed) pk << j;
+        if (pk.isEmpty()) pk << int(std::max_element(rate.begin() + i0, rate.begin() + i1 + 1) - rate.begin());
         auto valley = [&](int p, int q) { return int(std::min_element(rate.begin() + p, rate.begin() + q + 1) - rate.begin()); };
+        auto separated = [&](int p, int q) { return rate[valley(p, q)] <= std::max(2 * sigma, 0.05 * std::min(rate[p], rate[q])); };
+        // noise ripples and shoulders: a valley that is neither deep nor a return to the baseline joins two peaks
         for (bool merged = true; merged && pk.size() > 1;) {
             merged = false;
             int worst = -1;
             double worstProm = 1e300;
             for (int k = 0; k + 1 < pk.size(); ++k) {
+                if (separated(pk[k], pk[k + 1])) continue;
                 const int v = valley(pk[k], pk[k + 1]);
                 const double lower = std::min(rate[pk[k]], rate[pk[k + 1]]);
                 const double prom = lower - rate[v];
@@ -214,30 +222,39 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
                 merged = true;
             }
         }
-        QVector<int> bounds{i0};
-        for (int k = 0; k + 1 < pk.size(); ++k) bounds << valley(pk[k], pk[k + 1]);
-        bounds << std::min(i1, b - 1);
-        // a part smaller than the smallest step joins the neighbour it is less separated from
-        while (pk.size() > 1) {
+        const int np = int(pk.size());
+        QVector<int> from(np), to(np);
+        QVector<bool> ovl(np, false);   // overlaps the previous one
+        for (int k = 0; k < np; ++k) {
+            const double lv = std::max(lowR, 0.02 * rate[pk[k]]);
+            const int left = k > 0 ? valley(pk[k - 1], pk[k]) : i0, right = k + 1 < np ? valley(pk[k], pk[k + 1]) : i1;
+            from[k] = walk(pk[k], -1, left, lv);
+            to[k] = walk(pk[k], +1, right, lv);
+            if (k > 0 && !separated(pk[k - 1], pk[k])) ovl[k] = true, from[k] = left, to[k - 1] = left;
+        }
+        // a part smaller than the smallest step joins the overlapping neighbour it is less separated from
+        while (true) {
             int k = -1;
             double least = st.minStepPct;
             for (int j = 0; j < pk.size(); ++j) {
-                const double loss = r.massPct[bounds[j]] - r.massPct[bounds[j + 1]];
-                if (loss < least) least = loss, k = j;
+                const bool hasN = ovl[j] || (j + 1 < pk.size() && ovl[j + 1]);
+                const double loss = r.massPct[from[j]] - r.massPct[to[j]];
+                if (hasN && loss < least) least = loss, k = j;
             }
             if (k < 0) break;
-            const bool left = k > 0 && (k + 1 >= pk.size() || rate[bounds[k]] > rate[bounds[k + 1]]);
-            const int other = left ? k - 1 : k + 1, cut = left ? k : k + 1;
-            const int keep = rate[pk[k]] >= rate[pk[other]] ? pk[k] : pk[other];
-            bounds.removeAt(cut);
-            pk.removeAt(std::max(k, other));
-            pk[std::min(k, other)] = keep;
+            const bool canL = ovl[k], canR = k + 1 < pk.size() && ovl[k + 1];
+            const bool left = canL && (!canR || rate[from[k]] > rate[to[k]]);
+            const int lo = left ? k - 1 : k, hi2 = lo + 1;
+            const int keep = rate[pk[lo]] >= rate[pk[hi2]] ? pk[lo] : pk[hi2];
+            to[lo] = to[hi2];
+            pk[lo] = keep;
+            pk.removeAt(hi2), from.removeAt(hi2), to.removeAt(hi2), ovl.removeAt(hi2);
         }
         for (int k = 0; k < pk.size(); ++k) {
             Step s;
             s.segment = seg;
-            s.from = bounds[k], s.to = bounds[k + 1], s.peak = pk[k];
-            s.overlapsPrevious = k > 0;
+            s.from = from[k], s.to = to[k], s.peak = pk[k];
+            s.overlapsPrevious = ovl[k] && !r.steps.isEmpty() && r.steps.last().to == s.from;
             s.fromT = run.temp[s.from], s.toT = run.temp[s.to], s.peakT = run.temp[s.peak];
             s.lossPct = r.massPct[s.from] - r.massPct[s.to];
             s.residuePct = r.massPct[s.to];

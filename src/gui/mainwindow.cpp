@@ -169,6 +169,12 @@ MainWindow::MainWindow() {
         row->addWidget(new QLabel(QStringLiteral("to"), w));
         row->addWidget(tgTo_);
         v->addLayout(row);
+        auto *segRow = new QHBoxLayout;
+        segRow->addWidget(new QLabel(QStringLiteral("in"), w));
+        tgSeg_ = new QComboBox(w);
+        tgSeg_->setToolTip(QStringLiteral("The heating or cooling segment the window belongs to"));
+        segRow->addWidget(tgSeg_, 1);
+        v->addLayout(segRow);
         auto *row2 = new QHBoxLayout;
         addTg_ = new QPushButton(QStringLiteral("Add"), w);
         removeTg_ = new QPushButton(QStringLiteral("Remove"), w);
@@ -299,12 +305,25 @@ MainWindow::MainWindow() {
     connect(name_, &QLineEdit::editingFinished, this, [this] { run_.name = name_->text(); });
     connect(modes_, &QListWidget::currentRowChanged, this, [this](int r) {
         modeSettings_->setCurrentIndex(std::max(0, r));
+        plot_->resetView();   // TGA and DSC have different axes
         refresh();
     });
     connect(addTg_, &QPushButton::clicked, this, [this] {
-        int seg = mainHeating(run_);
-        if (seg < 0) return;
-        settings_.glassWindows << Window{seg, std::min(tgFrom_->value(), tgTo_->value()), std::max(tgFrom_->value(), tgTo_->value())};
+        const int seg = tgSeg_->currentData().toInt();
+        const double from = std::min(tgFrom_->value(), tgTo_->value()), to = std::max(tgFrom_->value(), tgTo_->value());
+        if (tgSeg_->currentIndex() < 0 || seg < 0 || seg >= run_.segments.size()) {
+            QMessageBox::information(this, QStringLiteral("Glass transition"), QStringLiteral("The run has no heating or cooling segment."));
+            return;
+        }
+        const Segment &g = run_.segments[seg];
+        const double lo = std::min(g.tStart, g.tEnd), hi = std::max(g.tStart, g.tEnd);
+        if (from >= hi || to <= lo) {
+            QMessageBox::information(this, QStringLiteral("Glass transition"),
+                                     QStringLiteral("%1 to %2 °C is outside segment %3 (%4 to %5 °C).")
+                                         .arg(from, 0, 'f', 0).arg(to, 0, 'f', 0).arg(seg + 1).arg(g.tStart, 0, 'f', 0).arg(g.tEnd, 0, 'f', 0));
+            return;
+        }
+        settings_.glassWindows << Window{seg, from, to};
         toWidgets();
         analyse();
     });
@@ -334,7 +353,8 @@ void MainWindow::toWidgets() {
     baseline_->setCurrentIndex(settings_.dsc.baseline == BaselineKind::Sigmoidal ? 1 : 0);
     tgList_->clear();
     for (const Window &w : settings_.glassWindows)
-        tgList_->addItem(QStringLiteral("%1 to %2 °C").arg(w.from, 0, 'f', 0).arg(w.to, 0, 'f', 0));
+        tgList_->addItem(QStringLiteral("%1 to %2 °C, %3").arg(w.from, 0, 'f', 0).arg(w.to, 0, 'f', 0)
+                             .arg(w.segment >= 0 && w.segment < run_.segments.size() ? segmentTypeName(run_.segments[w.segment].type) : QStringLiteral("–")));
     tgList_->setVisible(tgList_->count() > 0);
     tgEmpty_->setVisible(tgList_->count() == 0);
     refTemp_->setVisible(settings_.tga.refAtTemperature);
@@ -359,6 +379,15 @@ void MainWindow::fromWidgets() {
 }
 
 void MainWindow::fillSegments() {
+    // the scan segments a glass-transition window can go in; the main heating segment first chosen
+    const int keep = tgSeg_->currentData().isValid() ? tgSeg_->currentData().toInt() : -1;
+    tgSeg_->clear();
+    for (int k = 0; k < run_.segments.size(); ++k)
+        if (run_.segments[k].type != SegmentType::Isothermal)
+            tgSeg_->addItem(QStringLiteral("segment %1, %2").arg(k + 1).arg(segmentTypeName(run_.segments[k].type)), k);
+    int pick = tgSeg_->findData(keep);
+    if (pick < 0) pick = tgSeg_->findData(mainHeating(run_));
+    tgSeg_->setCurrentIndex(pick >= 0 ? pick : 0);
     segments_->setRowCount(run_.segments.size());
     for (int k = 0; k < run_.segments.size(); ++k) {
         const Segment &g = run_.segments[k];
@@ -385,6 +414,8 @@ void MainWindow::setRun(const Run &run, const Settings &s, bool followFile) {
     run_ = run;
     settings_ = s;
     followFile_ = followFile;
+    tgSeg_->clear();       // a new run: the main heating segment first
+    plot_->resetView();    // a new run: the whole curve
     toWidgets();
     if (run_.hasMass()) modes_->setCurrentRow(0);
     else modes_->setCurrentRow(1);
@@ -588,7 +619,8 @@ void MainWindow::updateEnabled() {
     blank_->setEnabled(!simulating_ && has);
     name_->setReadOnly(simulating_);
     removeTg_->setEnabled(tgList_->currentRow() >= 0);
-    addTg_->setEnabled(has && run_.hasHeatFlow());
+    addTg_->setEnabled(has && run_.hasHeatFlow() && tgSeg_->count() > 0);
+    tgSeg_->setEnabled(has && run_.hasHeatFlow() && tgSeg_->count() > 0);
     // a mode without data is disabled
     if (auto *it = modes_->item(0)) it->setFlags(!has || run_.hasMass() ? it->flags() | Qt::ItemIsEnabled : it->flags() & ~Qt::ItemIsEnabled);
     if (auto *it = modes_->item(1)) it->setFlags(!has || run_.hasHeatFlow() ? it->flags() | Qt::ItemIsEnabled : it->flags() & ~Qt::ItemIsEnabled);
@@ -614,6 +646,8 @@ void MainWindow::startSimulation() {
     analysis_ = Analysis{};
     analysed_ = false;
     followFile_ = true;
+    tgSeg_->clear();
+    plot_->resetView();
     toWidgets();
     modes_->setCurrentRow(k == 2 ? 1 : 0);
     simTimer_.start();
@@ -651,6 +685,8 @@ void MainWindow::clearAll() {
     settings_ = Settings{};
     analysis_ = Analysis{};
     analysed_ = false;
+    tgSeg_->clear();
+    plot_->resetView();
     toWidgets();
     plot_->clear();
     plot_->setPlaceholder(QStringLiteral("Open a TGA or DSC export (File ▸ Open), or Simulate."));

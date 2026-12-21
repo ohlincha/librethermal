@@ -122,15 +122,46 @@ Format guessFormat(const QStringList &lines) {
     return best;
 }
 
+QString unitCode(QString u);
+bool knownUnit(const QString &code) {
+    static const QStringList known{"C", "K", "s", "min", "h", "ms", "mg", "g", "ug", "%", "mW", "W", "W/g", "mW/g", "uV", "rate", "dtg"};
+    return known.contains(code);
+}
+
+// the unit from the first bracket group that holds a known unit, its parts split at commas ("Heat Flow (W/g, exo up)",
+// "Heat Flow (mW) (exo up)", "Time (min) (elapsed)"); otherwise the first group's first part; the name is the text
+// before the first bracket
 QString unitOf(QString name, QString *bare) {
     name = name.trimmed();
     QString unit;
-    static const QRegularExpression br(QStringLiteral(R"(\[([^\]]*)\]\s*$)")), par(QStringLiteral(R"(\(([^()]*(?:\([^()]*\))?[^()]*)\)\s*$)"));
-    auto m = br.match(name);
-    if (!m.hasMatch()) m = par.match(name);
-    if (m.hasMatch()) {
-        unit = m.captured(1);
-        name = name.left(m.capturedStart()).trimmed();
+    QStringList groups;
+    int first = -1;
+    for (int i = 0; i < name.size(); ++i) {
+        const QChar c = name[i];
+        if (c != u'(' && c != u'[') continue;
+        const QChar close = c == u'(' ? u')' : u']';
+        int depth = 0, j = i;
+        for (; j < name.size(); ++j) {
+            if (name[j] == c) ++depth;
+            else if (name[j] == close && --depth == 0) break;
+        }
+        if (j >= name.size()) break;   // unbalanced: not a unit
+        if (first < 0) first = i;
+        groups << name.mid(i + 1, j - i - 1);
+        i = j;
+    }
+    if (!groups.isEmpty()) {
+        for (const QString &g : groups) {
+            for (const QString &part : g.split(u',')) {
+                if (knownUnit(unitCode(part))) {
+                    unit = part;
+                    break;
+                }
+            }
+            if (!unit.isEmpty()) break;
+        }
+        if (unit.isEmpty()) unit = groups.first().section(u',', 0, 0);
+        name = name.left(first).trimmed();
         if (name.endsWith(u'/')) name.chop(1);
     } else if (const int k = name.indexOf(u'/'); k > 0) {   // "Temp./°C", "Mass/%"
         unit = name.mid(k + 1);
@@ -185,7 +216,9 @@ bool has(const QString &s, std::initializer_list<const char *> words) {
 
 Role roleOf(const QString &name, const QString &unit) {
     if (has(name, {"seg"})) return Role::Segment;
-    if (unit == QStringLiteral("rate") || has(name, {"heating rate", "rate"})) return Role::Rate;
+    // whole words: "Calibrated Mass" is no rate, "Heater Power" and "Heat Capacity" no heat flow
+    static const QRegularExpression rateName(QStringLiteral(R"(\brate\b|heizrate)"));
+    if (unit == QStringLiteral("rate") || rateName.match(name).hasMatch()) return Role::Rate;
     if (unit == QStringLiteral("dtg") || has(name, {"dtg", "deriv", "d(", "dm/dt", "dtga"})) return Role::Dtg;
     if (unit == QStringLiteral("C") || unit == QStringLiteral("K")) return Role::Temp;
     if (unit == QStringLiteral("s") || unit == QStringLiteral("min") || unit == QStringLiteral("h") || unit == QStringLiteral("ms"))
@@ -193,7 +226,8 @@ Role roleOf(const QString &name, const QString &unit) {
     if (unit == QStringLiteral("mW") || unit == QStringLiteral("W") || unit == QStringLiteral("W/g") || unit == QStringLiteral("mW/g") ||
         unit == QStringLiteral("uV"))
         return Role::HeatFlow;
-    if (has(name, {"heat flow", "heatflow", "dsc", "wärmestrom", "heat"}) || name == QStringLiteral("hf")) return Role::HeatFlow;
+    static const QRegularExpression hfName(QStringLiteral(R"(\bheat ?flow\b|\bdsc\b|wärmestrom|^hf$|^heat$)"));
+    if (hfName.match(name).hasMatch()) return Role::HeatFlow;
     // humidity, purge gas and flows are never the sample's mass, whatever their unit (Humidity (%), Purge (%))
     static const QRegularExpression notMass(QStringLiteral(R"(humid|feucht|\brh\b|r\.h\.|purge|spül|gas|flow|fluss|durchfluss|pressure|druck)"));
     if (notMass.match(name).hasMatch()) return Role::None;
@@ -204,6 +238,17 @@ Role roleOf(const QString &name, const QString &unit) {
     if (has(name, {"temp", "°c"}) || name == QStringLiteral("ts") || name == QStringLiteral("tr")) return Role::Temp;
     if (has(name, {"time", "zeit"}) || name == QStringLiteral("t")) return Role::Time;
     return Role::None;
+}
+
+bool isDelta(const QString &name) { return has(name, {"change", "loss", "verlust", "änderung", "delta"}); }
+
+// absolute mass before a change or loss column; then mg before %
+int massRank(const QString &name, const QString &code) { return (isDelta(name) ? 0 : 2) + (code == QStringLiteral("%") ? 0 : 1); }
+
+// calibrated heat flow before µV, before no or an unknown unit
+int hfRank(const QString &code) {
+    if (code == QStringLiteral("mW") || code == QStringLiteral("W") || code == QStringLiteral("W/g") || code == QStringLiteral("mW/g")) return 2;
+    return code == QStringLiteral("uV") ? 1 : 0;
 }
 
 int tempPreference(const QString &name) {
@@ -229,17 +274,21 @@ void readMeta(const QString &line0, Run *run, Atmosphere *atm) {
     const QString v = value.toLower();
     if (has(key, {"atmos", "gas", "purge", "spülgas", "atmosph"})) {
         if (const Atmosphere a = atmosphereFromName(value); a != Atmosphere::Unknown) *atm = a;
-    } else if (has(key, {"blank", "buoyancy", "correction", "korrektur", "baseline"})) {
-        static const QRegularExpression yes(QStringLiteral(R"(\b(yes|on|true|subtracted|applied|corrected|ja)\b)")),
-            no(QStringLiteral(R"(\b(no|off|none|false|nein|not)\b)"));
+    } else if (has(key, {"blank", "buoyancy", "auftrieb", "leerkurve", "korrektur", "correction", "baseline"})) {
+        // only an explicit yes or no (a number such as "Baseline: 0.05 mW" or "Temperature correction: 0.2 K" says nothing)
+        static const QRegularExpression yes(QStringLiteral(R"(^[\s:;=,"]*(yes|on|true|subtracted|applied|corrected|ja)\b)")),
+            no(QStringLiteral(R"(^[\s:;=,"]*(no|off|none|false|nein|not (subtracted|applied|corrected))\b)"));
         if (no.match(v).hasMatch()) run->blankCorrected = Stated::No;
-        else if (yes.match(v).hasMatch() || v.contains(u'.')) run->blankCorrected = Stated::Yes;   // a correction file named
-    } else if (has(key, {"sample mass", "sample weight", "initial mass", "einwaage", "probenmasse", "size"}) ||
-               key == QStringLiteral("mass") || key == QStringLiteral("weight") || key.startsWith(QStringLiteral("sample mass"))) {
-        static const QRegularExpression num(QStringLiteral(R"((-?[0-9]+(?:[.,][0-9]+)?)\s*(mg|g|µg|ug)?\b)"));
+        else if (yes.match(v).hasMatch()) run->blankCorrected = Stated::Yes;
+    } else if (has(key, {"sample mass", "sample weight", "initial mass", "einwaage", "probenmasse"}) ||
+               key == QStringLiteral("mass") || key == QStringLiteral("weight") || key == QStringLiteral("sample")) {
+        // a mass unit is required, in the value or in the key ("SAMPLE MASS /mg")
+        static const QRegularExpression num(QStringLiteral(R"(^[\s:;=,"]*(-?[0-9]+(?:[.,][0-9]+)?)\s*(mg|g|µg|ug)?[\s";,]*$)"));
         if (auto m = num.match(value); m.hasMatch()) {
             double x = m.captured(1).replace(u',', u'.').toDouble();
-            QString unit = m.captured(2).isEmpty() ? unitCode(unitOf(key, &key)) : unitCode(m.captured(2));
+            QString bare;
+            const QString unit = m.captured(2).isEmpty() ? unitCode(unitOf(key, &bare)) : unitCode(m.captured(2));
+            if (unit != QStringLiteral("mg") && unit != QStringLiteral("g") && unit != QStringLiteral("ug")) return;
             if (unit == QStringLiteral("g")) x *= 1000;
             else if (unit == QStringLiteral("ug")) x /= 1000;
             if (x > 0) run->sampleMass = x;
@@ -289,11 +338,12 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
             inData = true;
         } else {
             if (inData && !lines[i].trimmed().isEmpty()) ++blockNo, inData = false;
-            if (first < 0) readMeta(lines[i], run, &atm);
+
         }
     }
     // the header: the nearest line above with as many fields (a units row may sit between it and the data)
     QStringList names(fmt.fields), units(fmt.fields);
+    int headerStart = first;   // the first line of the header (names, units): metadata lies above it
     {
         QStringList h1, h0;
         int k = first - 1;
@@ -316,12 +366,15 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
         if (h1.size() == fmt.fields && looksLikeUnits(h1) && h0.size() == fmt.fields) {
             names = h0;
             for (int c = 0; c < fmt.fields; ++c) units[c] = QString(h1[c]).remove(u'[').remove(u']').remove(u'(').remove(u')');
+            headerStart = k0;
         } else if (h1.size() == fmt.fields) {
             names = h1;
+            headerStart = k;
         } else {
             return fail(QStringLiteral("The columns of %1 have no names: time, temperature, mass or heat flow cannot be told apart.").arg(name));
         }
     }
+    for (int i = 0; i < headerStart; ++i) readMeta(lines[i], run, &atm);   // not the header itself ("T1 (°C)" is no mass)
 
     // roles
     QVector<Role> role(fmt.fields, Role::None);
@@ -337,11 +390,11 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
             if (iT < 0 || tempPreference(bare[c]) > tempPreference(bare[iT])) iT = c;
             break;
         case Role::Time: if (iTime < 0) iTime = c; break;
-        case Role::Mass:   // absolute mass first
-            if (iMass < 0 || (code[iMass] == QStringLiteral("%") && code[c] != QStringLiteral("%"))) iMass = c;
+        case Role::Mass:
+            if (iMass < 0 || massRank(bare[c], code[c]) > massRank(bare[iMass], code[iMass])) iMass = c;
             break;
         case Role::HeatFlow:
-            if (iHf < 0 || (code[iHf] == QStringLiteral("uV") && code[c] != QStringLiteral("uV"))) iHf = c;
+            if (iHf < 0 || hfRank(code[c]) > hfRank(code[iHf])) iHf = c;
             break;
         case Role::Dtg: if (iDtg < 0) iDtg = c; break;
         case Role::Segment: if (iSeg < 0) iSeg = c; break;
@@ -382,9 +435,24 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
                 massOffset = 100, massSign = -1;
                 run->notes << QStringLiteral("Mass given as a loss in %; mass = 100 % − loss.");
             }
-        } else if (run->massPercent && has(bare[iMass], {"change", "änderung", "delta"})) {
+        } else if (run->massPercent && isDelta(bare[iMass])) {
             massOffset = 100;   // signed: negative = loss
             run->notes << QStringLiteral("Mass given as a change in %; mass = 100 % + change.");
+        } else if (!run->massPercent && isDelta(bare[iMass])) {
+            // a change or loss in mg: the mass needs the sample mass from the header
+            const bool loss = has(bare[iMass], {"loss", "verlust"});
+            double last = 0;
+            for (const QVector<double> &v : rows) last = v[iMass];
+            if (run->sampleMass > 0) {
+                massOffset = run->sampleMass;
+                massSign = loss && last >= 0 ? -1 : 1;
+                run->notes << QStringLiteral("Mass given as a %1 in mg; added to the sample mass (%2 mg).")
+                                  .arg(loss ? QStringLiteral("loss") : QStringLiteral("change")).arg(run->sampleMass, 0, 'f', 3);
+            } else {
+                run->notes << QStringLiteral("Column \"%1\" is a mass change, but the sample mass is not in the header; left out.").arg(names[iMass]);
+                iMass = -1;
+                if (iHf < 0) return fail(QStringLiteral("%1 gives the mass only as a change, without the sample mass.").arg(name));
+            }
         }
     }
     double hfScale = 1;
@@ -478,14 +546,16 @@ void detectSegments(Run *run, const QVector<int> &ids) {
         for (int a = 0; a < n;) {
             int b = a;
             while (b < n && lab[b] == lab[a]) ++b;
-            const bool shortRun = (b - a) < minLen || (timed && run->time[b - 1] - run->time[a] < 60);
+            // a short run is a blip of the rate estimate, unless the temperature really moves (a fast ramp)
+            const bool smallSpan = std::abs(run->temp[b - 1] - run->temp[a]) < 2;
+            const bool shortRun = smallSpan && ((b - a) < minLen || (timed && run->time[b - 1] - run->time[a] < 60));
             if (shortRun && !rr.isEmpty()) rr.last().second = b;
             else if (!rr.isEmpty() && tt.last() == lab[a]) rr.last().second = b;
             else rr << qMakePair(a, b), tt << lab[a];
             a = b;
         }
         // a short first run merged forward
-        if (rr.size() > 1 && rr[0].second - rr[0].first < minLen) {
+        if (rr.size() > 1 && rr[0].second - rr[0].first < minLen && std::abs(run->temp[rr[0].second - 1] - run->temp[0]) < 2) {
             rr[1].first = 0;
             rr.removeFirst(), tt.removeFirst();
         }
