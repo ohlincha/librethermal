@@ -1,0 +1,124 @@
+#pragma once
+// An x-y plot (QPainter): series of markers and/or lines, log axes, equal scaling (Nyquist), points marked as
+// failing a check (a red ring), and a readout of the point under the mouse.
+#include <QColor>
+#include <QPointF>
+#include <QVector>
+#include <QTimer>
+#include <QWidget>
+#include <cmath>
+#include <optional>
+
+class Plot : public QWidget {
+    Q_OBJECT
+public:
+    struct Series {
+        QVector<QPointF> pts;
+        QColor color;
+        bool line = false, markers = true;
+        QString label;
+        QVector<bool> flagged;   // per point: ringed in red
+        QVector<bool> faded;     // per point: drawn faint (outside the range used)
+        QVector<double> yErr;    // per point: error bar (± this), 0 or missing: none
+        QStringList text;        // per point: a short label next to it
+        double size = 0;         // marker radius (0: automatic)
+        bool ring = false;       // markers as open rings (a point read off another series)
+        bool rightAxis = false;  // use the secondary vertical scale
+        QVector<QColor> pointColor;   // per point: its own colour (e.g. a gradient by order); empty: the series colour
+        int band = -1;           // >= 0: drawn in that reference band under the data (y 0..1 of the band), not on the y scale
+    };
+    explicit Plot(QWidget *parent = nullptr);
+    void setSeries(const QVector<Series> &s);
+    void setRightLabel(const QString &label);
+    void setInteractionEnabled(bool enabled) { m_interactive = enabled; }
+    void setFreeZoom(bool on) { m_freeZoom = on; }   // default off: spectra keep their baseline
+    void setMark(double x, const QString &label) { m_markX = x, m_markLabel = label; update(); }   // a picked position (NAN: none)
+signals:
+    void clicked(double x);   // a left click without dragging, in x axis units
+public:
+    void resetView();
+    bool zoomed() const { return m_view.has_value(); }
+    void zoomTo(double x0, double x1, double y0, double y1);   // axis units as drawn (remote control)
+    void setLabels(const QString &x, const QString &y);
+    void setLog(bool x, bool y);
+    void setFixedLeftMargin(int px) { m_fixedLeft = px; update(); }   // > 0: plots stacked on one x axis line up
+    void setReverseX(bool on) { m_reverseX = on; update(); }   // x grows to the left (XPS binding energy)
+    void setRightLinear(bool on) { m_rightLinear = on; update(); }   // the right axis stays linear when y is log (Bode phase)
+    void setEqualScale(bool on);   // same units per pixel on both axes (Nyquist)
+    void setMinYSpan(double span) { m_minYSpan = span; update(); }   // > 0: the left y axis spans at least this (noise stays flat)
+    // a green bar along the y axis over [lo, hi] (e.g. the range a resting potential may stay in and count as stable);
+    // the y axis always shows all of it
+    void setYBand(bool on, double lo = 0, double hi = 0, const QString &tip = QString());
+    void setXMax(double x);        // > 0: the x axis ends there (zoom on the high-frequency part)
+    void setPlaceholder(const QString &t);
+    void setXCategories(const QStringList &c);   // x = 0, 1, 2 ... labelled with these (samples, layer counts)
+    void clear();
+    // a live plot: the latest point marked with a red open circle on top (seen where new data retraces old)
+    void setLatest(bool on, QPointF at = {}, bool rightAxis = false);
+    // Settings ▸ Show measured points: a marker at each point of every line, in every plot (remembered)
+    static bool showPoints();
+    static void setShowPoints(bool on);
+    QSize sizeHint() const override { return {700, 420}; }
+    QSize minimumSizeHint() const override { return {300, 200}; }
+
+protected:
+    void paintEvent(QPaintEvent *) override;
+    void mouseMoveEvent(QMouseEvent *) override;
+    void wheelEvent(QWheelEvent *e) override;
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
+    void mouseDoubleClickEvent(QMouseEvent *e) override;
+    void leaveEvent(QEvent *) override;
+
+private:
+    QRectF area() const;
+    int tickLabelWidth(double lo, double hi) const;   // px of the widest y tick label
+    void updateMargins();
+    int m_leftMargin = 78, m_rightMargin = 78, m_fixedLeft = 0;
+    double tx(double v) const { return m_logX ? std::log10(v) : v; }
+    double ty(double v) const { return m_logY ? std::log10(v) : v; }
+    bool usable(const QPointF &p, bool right = false) const;
+    double tyAxis(double v, bool right) const { return right && m_rightLinear ? v : ty(v); }
+    void bounds();
+    double px(double x) const;
+    double py(double y, bool right = false) const;
+    struct ViewBounds {
+        QRectF primary;
+        double rightLo, rightHi;
+    };
+    void anchorView();
+    void fitHeight(ViewBounds &v) const;
+    double bottomFor(double top) const;
+    QRectF dataRect() const;
+    int bandCount() const;
+    static constexpr int kBandPx = 26;
+    double m_belowShare = 0;   // share of the whole view under zero (a band for reference sticks)
+    bool m_moved = false;      // the left button moved past the drag threshold   // baseline kept: bottom at the whole view's, top over the data in the x range
+    bool m_freeZoom = false;   // false (spectra): the baseline stays, zoom picks the x range; Ctrl gives free zoom
+    double m_baseY = 0;        // the whole view's bottom, kept while zoomed
+    double m_markX = NAN;
+    double m_clickX = NAN;
+    QTimer m_clickTimer;       // a click is sent only when no double-click follows
+    QString m_markLabel;
+    QPointF m_pressAt{-1, -1};
+    QVector<Series> m_s;
+    bool m_latestOn = false, m_latestRight = false;
+    QPointF m_latest;
+    QStringList m_cat;
+    QString m_xl, m_yl, m_rightLabel, m_placeholder;
+    bool m_logX = false, m_logY = false, m_equal = false, m_reverseX = false;
+    double m_xMax = 0;
+    double m_x0 = 0, m_x1 = 1, m_y0 = 0, m_y1 = 1;
+    double m_right0 = 0, m_right1 = 1;
+    bool m_interactive = true, m_dragging = false;   // zoom and pan in every plot (12-19)
+    bool m_boxing = false;      // right-drag or Shift+drag: a box to zoom into
+    QPointF m_boxFrom;
+    QRectF m_resetRect;         // the "Auto scale" button, shown while zoomed
+    std::optional<ViewBounds> m_view;   // axis units (log-transformed when applicable), y increasing upwards
+    QPointF m_mouse{-1, -1};
+    double m_minYSpan = 0;
+    bool m_bandOn = false;
+    double m_bandLo = 0, m_bandHi = 0;
+    QString m_bandTip;
+    bool m_rightLinear = false;
+};

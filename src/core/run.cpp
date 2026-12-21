@@ -1,0 +1,502 @@
+#include "core/run.h"
+
+#include <QFile>
+#include <QFileInfo>
+#include <QHash>
+#include <QRegularExpression>
+#include <QStringDecoder>
+#include <algorithm>
+#include <map>
+
+namespace thermal {
+
+QString segmentTypeName(SegmentType t) {
+    switch (t) {
+    case SegmentType::Heating: return QStringLiteral("heating");
+    case SegmentType::Cooling: return QStringLiteral("cooling");
+    case SegmentType::Isothermal: return QStringLiteral("isothermal");
+    }
+    return {};
+}
+
+QString atmosphereName(Atmosphere a) {
+    switch (a) {
+    case Atmosphere::Inert: return QStringLiteral("inert");
+    case Atmosphere::Air: return QStringLiteral("air");
+    case Atmosphere::Unknown: break;
+    }
+    return QStringLiteral("not stated");
+}
+
+Atmosphere atmosphereFromName(const QString &s0) {
+    const QString s = s0.toLower();
+    static const QRegularExpression air(QStringLiteral(R"(\b(air|luft|oxygen|o2|synthetic air|synth\. air|oxidi[sz]ing)\b)"));
+    static const QRegularExpression inert(
+        QStringLiteral(R"(\b(inert|nitrogen|n2|argon|ar|helium|he|stickstoff|vacuum)\b)"));
+    if (air.match(s).hasMatch()) return Atmosphere::Air;
+    if (inert.match(s).hasMatch()) return Atmosphere::Inert;
+    return Atmosphere::Unknown;
+}
+
+QString Run::kindName() const {
+    if (hasMass() && hasHeatFlow()) return QStringLiteral("TGA + DSC");
+    if (hasMass()) return QStringLiteral("TGA");
+    if (hasHeatFlow()) return QStringLiteral("DSC");
+    return QStringLiteral("no data");
+}
+
+namespace {
+
+QString decode(const QByteArray &bytes) {
+    if (auto enc = QStringConverter::encodingForData(bytes)) {
+        QStringDecoder d(*enc);
+        return d(bytes);
+    }
+    QStringDecoder utf8(QStringDecoder::Utf8);
+    QString s = utf8(bytes);
+    if (!utf8.hasError()) return s;
+    return QString::fromLatin1(bytes);   // Windows exports: Latin-1 / cp1252
+}
+
+// splits one line; quotes protect separators; ' ' means any run of whitespace
+QStringList split(const QString &line, QChar sep) {
+    QStringList out;
+    if (sep == u' ') {
+        static const QRegularExpression ws(QStringLiteral("\\s+"));
+        out = line.trimmed().split(ws, Qt::SkipEmptyParts);
+    } else {
+        QString cur;
+        bool quoted = false;
+        for (QChar c : line) {
+            if (c == u'"') quoted = !quoted;
+            else if (c == sep && !quoted) out << cur, cur.clear();
+            else cur += c;
+        }
+        out << cur;
+    }
+    for (QString &f : out) f = f.trimmed();
+    while (!out.isEmpty() && out.last().isEmpty()) out.removeLast();
+    return out;
+}
+
+bool number(QString f, bool decComma, double *v) {
+    if (f.isEmpty()) return false;
+    if (decComma) f.replace(u',', u'.');
+    bool ok = false;
+    *v = f.toDouble(&ok);
+    return ok && std::isfinite(*v);
+}
+
+bool numericFields(const QStringList &fields, bool decComma, QVector<double> *vals = nullptr) {
+    if (fields.size() < 2) return false;
+    if (vals) vals->clear();
+    for (const QString &f : fields) {
+        double v;
+        if (!number(f, decComma, &v)) return false;
+        if (vals) *vals << v;
+    }
+    return true;
+}
+
+struct Format {
+    QChar sep;
+    bool decComma;
+    int fields = 0, lines = 0;
+};
+
+// the separator and decimal mark under which most lines are rows of numbers with one common number of fields
+Format guessFormat(const QStringList &lines) {
+    const Format candidates[] = {{u'\t', false}, {u';', false}, {u',', false}, {u' ', false},
+                                 {u'\t', true},  {u';', true},  {u' ', true}};
+    Format best{u',', false};
+    for (Format f : candidates) {
+        std::map<int, int> count;
+        for (const QString &l : lines) {
+            const QStringList fl = split(l, f.sep);
+            if (numericFields(fl, f.decComma)) ++count[int(fl.size())];
+        }
+        for (auto [n, c] : count)
+            if (c > f.lines || (c == f.lines && n > f.fields)) f.lines = c, f.fields = n;
+        if (f.lines > best.lines) best = f;
+    }
+    return best;
+}
+
+QString unitOf(QString name, QString *bare) {
+    name = name.trimmed();
+    QString unit;
+    static const QRegularExpression br(QStringLiteral(R"(\[([^\]]*)\]\s*$)")), par(QStringLiteral(R"(\(([^()]*(?:\([^()]*\))?[^()]*)\)\s*$)"));
+    auto m = br.match(name);
+    if (!m.hasMatch()) m = par.match(name);
+    if (m.hasMatch()) {
+        unit = m.captured(1);
+        name = name.left(m.capturedStart()).trimmed();
+        if (name.endsWith(u'/')) name.chop(1);
+    } else if (const int k = name.indexOf(u'/'); k > 0) {   // "Temp./°C", "Mass/%"
+        unit = name.mid(k + 1);
+        name = name.left(k);
+    }
+    *bare = name.trimmed().toLower();
+    return unit.trimmed();
+}
+
+// a unit as a short code: C, K, s, min, h, ms, mg, g, ug, %, mW, W, W/g, uV, rate (K/min), dtg (%/min, mg/min, %/°C)
+QString unitCode(QString u) {
+    u = u.toLower().remove(u' ').remove(u'"');
+    u.replace(QStringLiteral("µ"), QStringLiteral("u")).replace(QStringLiteral("μ"), QStringLiteral("u"));
+    u.replace(QStringLiteral("â°"), QStringLiteral("°")).replace(QStringLiteral("deg"), QStringLiteral("°"))
+        .replace(QStringLiteral("celsius"), QStringLiteral("°c"));
+    if (u.isEmpty()) return {};
+    if (u.contains(u'/')) {
+        const QString a = u.section(u'/', 0, 0), b = u.section(u'/', 1);
+        const bool perTime = b == QStringLiteral("min") || b == QStringLiteral("s") || b == QStringLiteral("h");
+        if ((a == QStringLiteral("°c") || a == QStringLiteral("k") || a == QStringLiteral("c")) && perTime) return QStringLiteral("rate");
+        if (a == QStringLiteral("%") || a == QStringLiteral("mg") || a == QStringLiteral("ug") || a == QStringLiteral("g"))
+            if (perTime || b == QStringLiteral("°c") || b == QStringLiteral("c") || b == QStringLiteral("k")) return QStringLiteral("dtg");
+        if ((a == QStringLiteral("w") && b == QStringLiteral("g")) || (a == QStringLiteral("mw") && b == QStringLiteral("mg")))
+            return QStringLiteral("W/g");
+        if (a == QStringLiteral("uv") && b == QStringLiteral("mg")) return QStringLiteral("uV");
+        return u;
+    }
+    if (u == QStringLiteral("°c") || u == QStringLiteral("c") || u == QStringLiteral("°")) return QStringLiteral("C");
+    if (u == QStringLiteral("k")) return QStringLiteral("K");
+    if (u == QStringLiteral("s") || u == QStringLiteral("sec")) return QStringLiteral("s");
+    if (u == QStringLiteral("min")) return QStringLiteral("min");
+    if (u == QStringLiteral("h")) return QStringLiteral("h");
+    if (u == QStringLiteral("ms")) return QStringLiteral("ms");
+    if (u == QStringLiteral("mg")) return QStringLiteral("mg");
+    if (u == QStringLiteral("g")) return QStringLiteral("g");
+    if (u == QStringLiteral("ug")) return QStringLiteral("ug");
+    if (u == QStringLiteral("%") || u == QStringLiteral("wt%")) return QStringLiteral("%");
+    if (u == QStringLiteral("mw")) return QStringLiteral("mW");
+    if (u == QStringLiteral("w")) return QStringLiteral("W");
+    if (u == QStringLiteral("uv")) return QStringLiteral("uV");
+    return u;
+}
+
+enum class Role { None, Time, Temp, Mass, HeatFlow, Dtg, Rate, Segment };
+
+bool has(const QString &s, std::initializer_list<const char *> words) {
+    for (const char *w : words)
+        if (s.contains(QLatin1String(w))) return true;
+    return false;
+}
+
+Role roleOf(const QString &name, const QString &unit) {
+    if (has(name, {"seg"})) return Role::Segment;
+    if (unit == QStringLiteral("rate") || has(name, {"heating rate", "rate"})) return Role::Rate;
+    if (unit == QStringLiteral("dtg") || has(name, {"dtg", "deriv", "d(", "dm/dt", "dtga"})) return Role::Dtg;
+    if (unit == QStringLiteral("C") || unit == QStringLiteral("K")) return Role::Temp;
+    if (unit == QStringLiteral("s") || unit == QStringLiteral("min") || unit == QStringLiteral("h") || unit == QStringLiteral("ms"))
+        return Role::Time;
+    if (unit == QStringLiteral("mW") || unit == QStringLiteral("W") || unit == QStringLiteral("W/g") || unit == QStringLiteral("uV"))
+        return Role::HeatFlow;
+    if (unit == QStringLiteral("mg") || unit == QStringLiteral("g") || unit == QStringLiteral("ug")) return Role::Mass;
+    if (has(name, {"heat flow", "heatflow", "dsc", "wärmestrom", "heat"}) || name == QStringLiteral("hf")) return Role::HeatFlow;
+    if (unit == QStringLiteral("%") || has(name, {"mass", "weight", "masse", "gewicht", "tga"}) || name == QStringLiteral("tg"))
+        return Role::Mass;
+    if (has(name, {"temp", "°c"}) || name == QStringLiteral("ts") || name == QStringLiteral("tr")) return Role::Temp;
+    if (has(name, {"time", "zeit"}) || name == QStringLiteral("t")) return Role::Time;
+    return Role::None;
+}
+
+int tempPreference(const QString &name) {
+    if (has(name, {"program", "set", "reference", "furnace", "ofen", "tr"}) && !has(name, {"sample", "probe"})) return 0;
+    if (has(name, {"sample", "probe", "ts"})) return 2;
+    return 1;
+}
+
+void readMeta(const QString &line0, Run *run, Atmosphere *atm) {
+    QString line = line0.trimmed();
+    while (line.startsWith(u'#') || line.startsWith(u'"')) line.remove(0, 1);
+    line = line.trimmed();
+    const QString low = line.toLower();
+    if (low.isEmpty()) return;
+    if (low.contains(QStringLiteral("exo up")) || low.contains(QStringLiteral("endo down"))) run->exoUp = Stated::Yes;
+    if (low.contains(QStringLiteral("exo down")) || low.contains(QStringLiteral("endo up"))) run->exoUp = Stated::No;
+    static const QRegularExpression keySplit(QStringLiteral(R"(^([^:;=\t,]+?)\s*[:;=\t,]\s*(.*)$)"));
+    static const QRegularExpression keyNum(QStringLiteral(R"(^([A-Za-z][A-Za-z ._/]*?)\s+(-?[0-9].*)$)"));
+    QString key, value;
+    if (auto m = keySplit.match(line); m.hasMatch()) key = m.captured(1).toLower(), value = m.captured(2);
+    else if (auto n = keyNum.match(line); n.hasMatch()) key = n.captured(1).toLower(), value = n.captured(2);
+    else return;
+    const QString v = value.toLower();
+    if (has(key, {"atmos", "gas", "purge", "spülgas", "atmosph"})) {
+        if (const Atmosphere a = atmosphereFromName(value); a != Atmosphere::Unknown) *atm = a;
+    } else if (has(key, {"blank", "buoyancy", "correction", "korrektur", "baseline"})) {
+        static const QRegularExpression yes(QStringLiteral(R"(\b(yes|on|true|subtracted|applied|corrected|ja)\b)")),
+            no(QStringLiteral(R"(\b(no|off|none|false|nein|not)\b)"));
+        if (no.match(v).hasMatch()) run->blankCorrected = Stated::No;
+        else if (yes.match(v).hasMatch() || v.contains(u'.')) run->blankCorrected = Stated::Yes;   // a correction file named
+    } else if (has(key, {"sample mass", "sample weight", "initial mass", "einwaage", "probenmasse", "size"}) ||
+               key == QStringLiteral("mass") || key == QStringLiteral("weight") || key.startsWith(QStringLiteral("sample mass"))) {
+        static const QRegularExpression num(QStringLiteral(R"((-?[0-9]+(?:[.,][0-9]+)?)\s*(mg|g|µg|ug)?\b)"));
+        if (auto m = num.match(value); m.hasMatch()) {
+            double x = m.captured(1).replace(u',', u'.').toDouble();
+            QString unit = m.captured(2).isEmpty() ? unitCode(unitOf(key, &key)) : unitCode(m.captured(2));
+            if (unit == QStringLiteral("g")) x *= 1000;
+            else if (unit == QStringLiteral("ug")) x /= 1000;
+            if (x > 0) run->sampleMass = x;
+        }
+    }
+}
+
+}  // namespace
+
+bool readText(const QString &path, Run *run, QString *error) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (error) *error = QStringLiteral("Cannot open %1: %2").arg(QFileInfo(path).fileName(), f.errorString());
+        return false;
+    }
+    const bool ok = readTextData(f.readAll(), QFileInfo(path).completeBaseName(), run, error);
+    if (ok) run->path = path;
+    return ok;
+}
+
+bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QString *error) {
+    *run = Run{};
+    run->name = name;
+    run->format = QStringLiteral("text");
+    const QStringList lines = decode(bytes).split(QRegularExpression(QStringLiteral("\r\n|\r|\n")));
+    const Format fmt = guessFormat(lines);
+    auto fail = [&](const QString &why) {
+        if (error) *error = why;
+        return false;
+    };
+    if (fmt.lines < 5) return fail(QStringLiteral("No table of numbers found in %1.").arg(name));
+
+    // data rows, the header above the first one, and the lines before it (metadata)
+    int first = -1;
+    QVector<QVector<double>> rows;
+    QVector<int> block;   // a block of rows ends at a line that is not a row (repeated header, "Segment 2", ...)
+    int blockNo = 0;
+    bool inData = false;
+    QVector<double> vals;
+    Atmosphere atm = Atmosphere::Unknown;
+    for (int i = 0; i < lines.size(); ++i) {
+        const QStringList fl = split(lines[i], fmt.sep);
+        if (fl.size() == fmt.fields && numericFields(fl, fmt.decComma, &vals)) {
+            if (first < 0) first = i;
+            rows << vals;
+            block << blockNo;
+            inData = true;
+        } else {
+            if (inData && !lines[i].trimmed().isEmpty()) ++blockNo, inData = false;
+            if (first < 0) readMeta(lines[i], run, &atm);
+        }
+    }
+    // the header: the nearest line above with as many fields (a units row may sit between it and the data)
+    QStringList names(fmt.fields), units(fmt.fields);
+    {
+        QStringList h1, h0;
+        int k = first - 1;
+        while (k >= 0 && lines[k].trimmed().isEmpty()) --k;
+        if (k >= 0) h1 = split(lines[k], fmt.sep);
+        if (k >= 0 && fmt.sep == u' ' && h1.size() != fmt.fields)   // names with spaces: columns apart by 2+ spaces or tabs
+            h1 = lines[k].trimmed().split(QRegularExpression(QStringLiteral("\\s{2,}|\\t")), Qt::SkipEmptyParts);
+        int k0 = k - 1;
+        while (k0 >= 0 && lines[k0].trimmed().isEmpty()) --k0;
+        if (k0 >= 0) h0 = split(lines[k0], fmt.sep);
+        auto looksLikeUnits = [](const QStringList &l) {
+            for (const QString &s : l) {
+                const QString c = unitCode(QString(s).remove(u'[').remove(u']').remove(u'(').remove(u')'));
+                if (!s.isEmpty() && c.isEmpty()) return false;
+                if (!s.isEmpty() && !QStringList{"C", "K", "s", "min", "h", "ms", "mg", "g", "ug", "%", "mW", "W", "W/g", "uV",
+                                                 "rate", "dtg"}.contains(c)) return false;
+            }
+            return !l.isEmpty();
+        };
+        if (h1.size() == fmt.fields && looksLikeUnits(h1) && h0.size() == fmt.fields) {
+            names = h0;
+            for (int c = 0; c < fmt.fields; ++c) units[c] = QString(h1[c]).remove(u'[').remove(u']').remove(u'(').remove(u')');
+        } else if (h1.size() == fmt.fields) {
+            names = h1;
+        } else {
+            return fail(QStringLiteral("The columns of %1 have no names: time, temperature, mass or heat flow cannot be told apart.").arg(name));
+        }
+    }
+
+    // roles
+    QVector<Role> role(fmt.fields, Role::None);
+    QStringList bare(fmt.fields), code(fmt.fields);
+    int iT = -1, iTime = -1, iMass = -1, iHf = -1, iDtg = -1, iSeg = -1;
+    for (int c = 0; c < fmt.fields; ++c) {
+        const QString u = units[c].isEmpty() ? unitOf(names[c], &bare[c]) : (unitOf(names[c], &bare[c]), units[c]);
+        code[c] = unitCode(u);
+        role[c] = roleOf(bare[c], code[c]);
+        switch (role[c]) {
+        case Role::Temp:
+            if (iT < 0 || tempPreference(bare[c]) > tempPreference(bare[iT])) iT = c;
+            break;
+        case Role::Time: if (iTime < 0) iTime = c; break;
+        case Role::Mass:   // absolute mass first
+            if (iMass < 0 || (code[iMass] == QStringLiteral("%") && code[c] != QStringLiteral("%"))) iMass = c;
+            break;
+        case Role::HeatFlow:
+            if (iHf < 0 || (code[iHf] == QStringLiteral("uV") && code[c] != QStringLiteral("uV"))) iHf = c;
+            break;
+        case Role::Dtg: if (iDtg < 0) iDtg = c; break;
+        case Role::Segment: if (iSeg < 0) iSeg = c; break;
+        case Role::Rate: run->notes << QStringLiteral("Column \"%1\" (heating rate) not used: the rate is computed from time and temperature.").arg(names[c]); break;
+        case Role::None: run->notes << QStringLiteral("Column \"%1\" not recognised; left out.").arg(names[c]); break;
+        }
+    }
+    if (iT < 0) return fail(QStringLiteral("No temperature column found in %1 (looked for \"temp\", °C, K).").arg(name));
+    if (iMass < 0 && iHf < 0) return fail(QStringLiteral("No mass or heat flow column found in %1.").arg(name));
+
+    const double tOff = code[iT] == QStringLiteral("K") ? -273.15 : 0;
+    if (code[iT].isEmpty()) run->notes << QStringLiteral("Temperature unit not given; °C assumed.");
+    double timeScale = 1;
+    if (iTime >= 0) {
+        const QString u = code[iTime];
+        timeScale = u == QStringLiteral("min") ? 60 : u == QStringLiteral("h") ? 3600 : u == QStringLiteral("ms") ? 1e-3 : 1;
+        if (u.isEmpty()) {
+            timeScale = 60;
+            run->notes << QStringLiteral("Time unit not given; minutes assumed.");
+        }
+    }
+    double massScale = 1, massOffset = 0;
+    if (iMass >= 0) {
+        const QString u = code[iMass];
+        run->massPercent = u == QStringLiteral("%");
+        massScale = u == QStringLiteral("g") ? 1000 : u == QStringLiteral("ug") ? 1e-3 : 1;
+        if (u.isEmpty()) {
+            run->notes << QStringLiteral("Mass unit not given; mg assumed.");
+        }
+        if (run->massPercent && has(bare[iMass], {"change", "loss", "änderung"})) {
+            massOffset = 100;
+            run->notes << QStringLiteral("Mass given as a change in %; 100 % added.");
+        }
+    }
+    double hfScale = 1;
+    if (iHf >= 0) {
+        const QString u = code[iHf];
+        run->heatFlowPerGram = u == QStringLiteral("W/g");
+        run->heatFlowArbitrary = u == QStringLiteral("uV") || u.isEmpty();
+        if (u == QStringLiteral("W")) hfScale = 1000;
+        if (run->heatFlowArbitrary)
+            run->notes << QStringLiteral("Heat flow in %1: not calibrated, so no enthalpy.").arg(u.isEmpty() ? QStringLiteral("unknown units") : QStringLiteral("µV"));
+        if (has(names[iHf].toLower(), {"exo up", "endo down"})) run->exoUp = Stated::Yes;
+        if (has(names[iHf].toLower(), {"exo down", "endo up"})) run->exoUp = Stated::No;
+    }
+    if (iDtg >= 0) run->dtgUnit = units[iDtg].isEmpty() ? QString(names[iDtg]).section(u'(', 1).remove(u')') : units[iDtg];
+
+    QVector<int> segIds;
+    for (int r = 0; r < rows.size(); ++r) {
+        const QVector<double> &v = rows[r];
+        run->temp << v[iT] + tOff;
+        if (iTime >= 0) run->time << v[iTime] * timeScale;
+        if (iMass >= 0) run->mass << v[iMass] * massScale + massOffset;
+        if (iHf >= 0) run->heatFlow << v[iHf] * hfScale;
+        if (iDtg >= 0) run->dtgFile << v[iDtg];
+        segIds << (iSeg >= 0 ? int(v[iSeg]) : block[r]);
+    }
+    if (iMass >= 0 && !run->massPercent && !(run->sampleMass > 0)) {
+        run->sampleMass = run->mass.first();
+        run->notes << QStringLiteral("Sample mass not in the header; the first mass (%1 mg) used.").arg(run->sampleMass, 0, 'f', 3);
+    }
+    const bool blocks = std::any_of(segIds.begin(), segIds.end(), [&](int id) { return id != segIds.first(); });
+    detectSegments(run, blocks ? segIds : QVector<int>{});
+    for (Segment &s : run->segments) s.atmosphere = atm;
+    return true;
+}
+
+namespace {
+// least-squares slope of y against x over [a, b)
+double slope(const QVector<double> &x, const QVector<double> &y, int a, int b) {
+    double sx = 0, sy = 0, sxx = 0, sxy = 0;
+    const int n = b - a;
+    if (n < 2) return NAN;
+    for (int i = a; i < b; ++i) sx += x[i], sy += y[i], sxx += x[i] * x[i], sxy += x[i] * y[i];
+    const double d = n * sxx - sx * sx;
+    return d != 0 ? (n * sxy - sx * sy) / d : NAN;
+}
+}  // namespace
+
+void detectSegments(Run *run, const QVector<int> &ids) {
+    const int n = run->size();
+    const QVector<Segment> old = run->segments;
+    run->segments.clear();
+    if (n == 0) return;
+    QVector<QPair<int, int>> ranges;
+    if (ids.size() == n) {
+        int a = 0;
+        for (int i = 1; i <= n; ++i)
+            if (i == n || ids[i] != ids[a]) ranges << qMakePair(a, i), a = i;
+    }
+    QVector<SegmentType> type;
+    if (ranges.isEmpty()) {
+        // local rate of the temperature programme, classified; short runs merged into their neighbours
+        QVector<double> x(n);
+        const bool timed = run->hasTime();
+        for (int i = 0; i < n; ++i) x[i] = timed ? run->time[i] / 60 : i;
+        int half = 3;
+        double tol = 0.1;   // K/min
+        if (timed && n > 1) {
+            const double dt = (run->time.last() - run->time.first()) / (n - 1);
+            half = std::clamp(int(30 / std::max(dt, 1e-9)), 2, std::max(2, n / 20));
+        } else {
+            QVector<double> d;
+            for (int i = 1; i < n; ++i) d << std::abs(run->temp[i] - run->temp[i - 1]);
+            std::sort(d.begin(), d.end());
+            tol = d.isEmpty() ? 0 : 0.1 * d[std::min(int(d.size()) - 1, int(d.size() * 0.9))];
+        }
+        QVector<SegmentType> lab(n);
+        for (int i = 0; i < n; ++i) {
+            const double r = slope(x, run->temp, std::max(0, i - half), std::min(n, i + half + 1));
+            lab[i] = !std::isfinite(r) || std::abs(r) < tol ? SegmentType::Isothermal : r > 0 ? SegmentType::Heating : SegmentType::Cooling;
+        }
+        const int minLen = std::max(5, timed ? 0 : n / 100);
+        QVector<QPair<int, int>> rr;
+        QVector<SegmentType> tt;
+        for (int a = 0; a < n;) {
+            int b = a;
+            while (b < n && lab[b] == lab[a]) ++b;
+            const bool shortRun = (b - a) < minLen || (timed && run->time[b - 1] - run->time[a] < 60);
+            if (shortRun && !rr.isEmpty()) rr.last().second = b;
+            else if (!rr.isEmpty() && tt.last() == lab[a]) rr.last().second = b;
+            else rr << qMakePair(a, b), tt << lab[a];
+            a = b;
+        }
+        // a short first run merged forward
+        if (rr.size() > 1 && rr[0].second - rr[0].first < minLen) {
+            rr[1].first = 0;
+            rr.removeFirst(), tt.removeFirst();
+        }
+        ranges = rr;
+        type = tt;
+    }
+    for (int k = 0; k < ranges.size(); ++k) {
+        Segment s;
+        s.begin = ranges[k].first, s.end = ranges[k].second;
+        s.tStart = run->temp[s.begin], s.tEnd = run->temp[s.end - 1];
+        if (run->hasTime()) {
+            QVector<double> tm(run->time);
+            for (double &t : tm) t /= 60;
+            s.rate = slope(tm, run->temp, s.begin, s.end);
+        }
+        if (k < type.size()) s.type = type[k];
+        else {   // from the file's segments: by the overall change
+            const double dT = s.tEnd - s.tStart, dur = run->hasTime() ? (run->time[s.end - 1] - run->time[s.begin]) / 60 : NAN;
+            const bool iso = std::isfinite(s.rate) ? std::abs(s.rate) < 0.1 : std::abs(dT) < 1;
+            s.type = iso ? SegmentType::Isothermal : dT > 0 ? SegmentType::Heating : SegmentType::Cooling;
+            (void)dur;
+        }
+        if (s.type == SegmentType::Isothermal && std::isfinite(s.rate)) s.rate = 0;
+        if (old.size() == ranges.size()) s.atmosphere = old[k].atmosphere;
+        run->segments << s;
+    }
+}
+
+int mainHeating(const Run &r) {
+    int best = -1;
+    double span = 0;
+    for (int k = 0; k < r.segments.size(); ++k) {
+        const Segment &s = r.segments[k];
+        if (s.type == SegmentType::Heating && s.tEnd - s.tStart > span) span = s.tEnd - s.tStart, best = k;
+    }
+    return best;
+}
+
+}  // namespace thermal

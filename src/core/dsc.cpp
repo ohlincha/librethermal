@@ -1,0 +1,306 @@
+#include "core/dsc.h"
+#include "core/numeric.h"
+#include "core/tga.h"
+
+namespace thermal {
+
+QString baselineName(BaselineKind b) {
+    return b == BaselineKind::Sigmoidal ? QStringLiteral("sigmoidal") : QStringLiteral("linear");
+}
+
+QVector<double> heatFlowPerGram(const Run &run, bool *perGram) {
+    QVector<double> y = run.heatFlow;
+    bool pg = run.heatFlowPerGram;
+    if (!pg && !run.heatFlowArbitrary && run.sampleMass > 0) {
+        for (double &v : y) v /= run.sampleMass;   // mW / mg = W/g
+        pg = true;
+    }
+    if (perGram) *perGram = pg;
+    return y;
+}
+
+namespace {
+
+// the endothermic-positive signal
+QVector<double> endoSignal(const Run &run, const DscSettings &s, bool *perGram) {
+    QVector<double> y = heatFlowPerGram(run, perGram);
+    if (s.exoUp)
+        for (double &v : y) v = -v;
+    return y;
+}
+
+bool range(const Run &run, const Window &w, int *i0, int *i1, QString *error) {
+    if (w.segment < 0 || w.segment >= run.segments.size()) {
+        *error = QStringLiteral("No such segment.");
+        return false;
+    }
+    const Segment &g = run.segments[w.segment];
+    if (g.type == SegmentType::Isothermal) {
+        *error = QStringLiteral("An isothermal segment has no temperature window.");
+        return false;
+    }
+    *i0 = -1, *i1 = -1;
+    for (int i = g.begin; i < g.end; ++i)
+        if (run.temp[i] >= w.from && run.temp[i] <= w.to) {
+            if (*i0 < 0) *i0 = i;
+            *i1 = i;
+        }
+    if (*i0 < 0 || *i1 - *i0 < 6) {
+        *error = QStringLiteral("Too few points between %1 and %2 °C.").arg(w.from, 0, 'f', 1).arg(w.to, 0, 'f', 1);
+        return false;
+    }
+    return true;
+}
+
+double meanAround(const QVector<double> &y, int i, int lo, int hi) {
+    double s = 0;
+    int n = 0;
+    for (int k = std::max(lo, i - 2); k <= std::min(hi, i + 2); ++k) s += y[k], ++n;
+    return n ? s / n : NAN;
+}
+
+int pointsFor(const Run &run, int i0, int i1, double kelvin) {
+    const double per = std::abs(run.temp[i1] - run.temp[i0]) / std::max(1, i1 - i0);
+    return std::max(5, int(std::lround(kelvin / std::max(per, 1e-9))) | 1);
+}
+
+// d(y)/dT along [i0, i1], smoothed over about `kelvin`
+QVector<double> slopeT(const Run &run, const QVector<double> &y, int i0, int i1, double kelvin) {
+    const int w = std::min(pointsFor(run, i0, i1, kelvin), ((i1 - i0 + 1) - 1) | 1);
+    const QVector<double> dy = savitzkyGolay(y.mid(i0, i1 - i0 + 1), w, 2, 1);
+    const QVector<double> dT = savitzkyGolay(run.temp.mid(i0, i1 - i0 + 1), w, 2, 1);
+    QVector<double> out(dy.size());
+    for (int i = 0; i < dy.size(); ++i) out[i] = std::abs(dT[i]) > 1e-12 ? dy[i] / dT[i] : NAN;
+    return out;
+}
+
+}  // namespace
+
+DscPeak analysePeak(const Run &run, const Window &w, const DscSettings &s) {
+    DscPeak p;
+    p.window = w;
+    if (!run.hasHeatFlow()) {
+        p.error = QStringLiteral("No heat flow column.");
+        return p;
+    }
+    int i0, i1;
+    if (!range(run, w, &i0, &i1, &p.error)) return p;
+    p.i0 = i0, p.i1 = i1;
+    bool perGram = false;
+    const QVector<double> e = endoSignal(run, s, &perGram);
+    const Segment &g = run.segments[w.segment];
+    const QVector<double> &T = run.temp;
+    const int m = i1 - i0 + 1;
+
+    // linear: through the signal at both window ends
+    const double e0 = meanAround(e, i0, g.begin, g.end - 1), e1 = meanAround(e, i1, g.begin, g.end - 1);
+    QVector<double> B(m);
+    for (int k = 0; k < m; ++k) B[k] = e0 + (e1 - e0) * (T[i0 + k] - T[i0]) / (T[i1] - T[i0]);
+    if (s.baseline == BaselineKind::Sigmoidal) {
+        // the tangents before and after the window, weighted by the share of the peak area passed (iterated)
+        const int k5 = pointsFor(run, i0, i1, 5);
+        Line pre = fitLine(T, e, std::max(g.begin, i0 - k5), i0 + 1), post = fitLine(T, e, i1, std::min(g.end, i1 + k5 + 1));
+        if (!pre.valid() || i0 - g.begin < 3) pre = Line{e0, 0};
+        if (!post.valid() || g.end - 1 - i1 < 3) post = Line{e1, 0};
+        for (int it = 0; it < 8; ++it) {
+            QVector<double> cum(m, 0.0);
+            for (int k = 1; k < m; ++k) cum[k] = cum[k - 1] + 0.5 * (std::abs(e[i0 + k] - B[k]) + std::abs(e[i0 + k - 1] - B[k - 1]));
+            const double tot = cum.last();
+            if (!(tot > 0)) break;
+            for (int k = 0; k < m; ++k) {
+                const double a = cum[k] / tot;
+                B[k] = (1 - a) * pre.at(T[i0 + k]) + a * post.at(T[i0 + k]);
+            }
+        }
+    }
+    QVector<double> d(run.size(), 0.0);
+    int ip = i0;
+    double big = 0;
+    for (int k = 0; k < m; ++k) {
+        d[i0 + k] = e[i0 + k] - B[k];
+        if (std::abs(d[i0 + k]) > big) big = std::abs(d[i0 + k]), ip = i0 + k;
+    }
+    p.endothermic = d[ip] > 0;
+    p.ip = ip;
+    p.peakT = T[ip];
+    p.height = d[ip];
+    p.baseline.resize(m);
+    for (int k = 0; k < m; ++k) p.baseline[k] = s.exoUp ? -B[k] : B[k];
+
+    // tangents at the steepest points of the leading and trailing edges, onto the baseline (d = 0)
+    const QVector<double> sl = slopeT(run, d, i0, i1, 2);
+    const double sgn = p.endothermic ? 1 : -1;
+    const bool up = T[i1] > T[i0];   // heating: the leading edge is at lower temperature
+    int lead = -1, trail = -1;
+    for (int i = i0; i <= i1; ++i) {
+        const double v = sl[i - i0] * sgn * (up ? 1 : -1);   // rising towards the peak along the scan direction
+        if (i < ip && std::isfinite(v) && (lead < 0 || v > sl[lead - i0] * sgn * (up ? 1 : -1))) lead = i;
+        if (i > ip && std::isfinite(v) && (trail < 0 || v < sl[trail - i0] * sgn * (up ? 1 : -1))) trail = i;
+    }
+    if (lead >= 0 && std::abs(sl[lead - i0]) > 0) p.onset = T[lead] - d[lead] / sl[lead - i0];
+    if (trail >= 0 && std::abs(sl[trail - i0]) > 0) p.endset = T[trail] - d[trail] / sl[trail - i0];
+
+    // area over time
+    QVector<double> t;
+    if (run.hasTime()) t = run.time;
+    else if (std::isfinite(g.rate) && std::abs(g.rate) > 0) {
+        t.resize(run.size());
+        for (int i = 0; i < run.size(); ++i) t[i] = T[i] / (g.rate / 60);
+    }
+    if (t.isEmpty()) {
+        p.error = QStringLiteral("No time column and no heating rate: no enthalpy.");
+    } else if (run.heatFlowArbitrary) {
+        p.error = QStringLiteral("Heat flow not calibrated: no enthalpy.");
+    } else {
+        p.area = trapz(t, d, i0, i1);   // W/g·s = J/g, or mW·s = mJ
+        if (perGram) p.enthalpy = p.area;
+        else p.error = QStringLiteral("Sample mass not known: area in mJ, no J/g.");
+    }
+    p.ok = true;
+    return p;
+}
+
+GlassTransition analyseGlass(const Run &run, const Window &w, const DscSettings &s) {
+    GlassTransition gt;
+    gt.window = w;
+    if (!run.hasHeatFlow()) {
+        gt.error = QStringLiteral("No heat flow column.");
+        return gt;
+    }
+    int i0, i1;
+    if (!range(run, w, &i0, &i1, &gt.error)) return gt;
+    bool perGram = false;
+    const QVector<double> e = endoSignal(run, s, &perGram);
+    const QVector<double> &T = run.temp;
+    const Segment &g = run.segments[w.segment];
+    const int m = i1 - i0 + 1, edge = std::max(3, m / 5);
+    const Line pre = fitLine(T, e, i0, i0 + edge), post = fitLine(T, e, i1 - edge + 1, i1 + 1);
+    if (!pre.valid() || !post.valid()) {
+        gt.error = QStringLiteral("Too few points for the lines before and after the step.");
+        return gt;
+    }
+    const double tc = 0.5 * (T[i0] + T[i1]);
+    const double dir = post.at(tc) - pre.at(tc) >= 0 ? 1 : -1;
+    const QVector<double> sl = slopeT(run, e, i0, i1, 2);
+    int inf = -1;
+    for (int i = i0 + edge; i <= i1 - edge; ++i) {
+        const double v = sl[i - i0] * dir * (T[i1] > T[i0] ? 1 : -1);
+        if (std::isfinite(v) && (inf < 0 || v > sl[inf - i0] * dir * (T[i1] > T[i0] ? 1 : -1))) inf = i;
+    }
+    if (inf < 0) {
+        gt.error = QStringLiteral("No step found in the window.");
+        return gt;
+    }
+    const Line tangent{e[inf] - sl[inf - i0] * T[inf], sl[inf - i0]};
+    const double a = crossing(pre, tangent), b = crossing(post, tangent);
+    gt.onset = std::min(a, b), gt.endset = std::max(a, b);
+    // midpoint: the curve halfway between the two extrapolated lines
+    for (int i = i0 + 1; i <= i1; ++i) {
+        const double f0 = e[i - 1] - 0.5 * (pre.at(T[i - 1]) + post.at(T[i - 1]));
+        const double f1 = e[i] - 0.5 * (pre.at(T[i]) + post.at(T[i]));
+        if ((f0 <= 0 && f1 > 0) || (f0 >= 0 && f1 < 0)) {
+            gt.midpoint = T[i - 1] + (T[i] - T[i - 1]) * f0 / (f0 - f1);
+            break;
+        }
+    }
+    if (std::isfinite(gt.midpoint)) {
+        gt.step = post.at(gt.midpoint) - pre.at(gt.midpoint);
+        if (perGram && std::isfinite(g.rate) && std::abs(g.rate) > 0) gt.deltaCp = gt.step / (g.rate / 60);
+        else if (!perGram) gt.error = QStringLiteral("Sample mass not known: no ΔCp.");
+        else gt.error = QStringLiteral("No heating rate: no ΔCp.");
+    }
+    const double sg = s.exoUp ? -1 : 1;
+    gt.preLine = {sg * pre.a, sg * pre.b};
+    gt.postLine = {sg * post.a, sg * post.b};
+    gt.ok = std::isfinite(gt.midpoint);
+    if (!gt.ok && gt.error.isEmpty()) gt.error = QStringLiteral("The curve does not cross halfway between the lines.");
+    return gt;
+}
+
+QVector<Window> suggestPeaks(const Run &run, int segment) {
+    QVector<Window> out;
+    if (!run.hasHeatFlow() || segment < 0 || segment >= run.segments.size()) return out;
+    const Segment &g = run.segments[segment];
+    if (g.type == SegmentType::Isothermal || g.end - g.begin < 20) return out;
+    const int n = g.end - g.begin;
+    QVector<double> T = run.temp.mid(g.begin, n), y = run.heatFlow.mid(g.begin, n);
+    // noise: residuals of a short smooth
+    const QVector<double> sm = savitzkyGolay(y, 7, 2, 0);
+    QVector<double> res(n);
+    for (int i = 0; i < n; ++i) res[i] = y[i] - sm[i];
+    const double noise = std::max(robustSigma(res) * 1.6, 1e-12);
+    // a smooth baseline: a quadratic in T fitted with outliers (peaks) left out, a few rounds
+    QVector<bool> use(n, true);
+    QVector<double> base(n), dev(n);
+    for (int it = 0; it < 6; ++it) {
+        double S[5] = {0}, R[3] = {0};
+        const double tc = 0.5 * (T.first() + T.last()), ts = std::max(1e-9, std::abs(T.last() - T.first()) / 2);
+        for (int i = 0; i < n; ++i) {
+            if (!use[i]) continue;
+            const double x = (T[i] - tc) / ts;
+            double p = 1;
+            for (int k = 0; k < 5; ++k) S[k] += p, p *= x;
+            R[0] += y[i], R[1] += y[i] * x, R[2] += y[i] * x * x;
+        }
+        // solve the 3x3 normal equations
+        double M[3][4] = {{S[0], S[1], S[2], R[0]}, {S[1], S[2], S[3], R[1]}, {S[2], S[3], S[4], R[2]}};
+        for (int c = 0; c < 3; ++c) {
+            int pv = c;
+            for (int r = c + 1; r < 3; ++r)
+                if (std::abs(M[r][c]) > std::abs(M[pv][c])) pv = r;
+            std::swap(M[c], M[pv]);
+            if (std::abs(M[c][c]) < 1e-300) return out;
+            for (int r = 0; r < 3; ++r)
+                if (r != c) {
+                    const double f = M[r][c] / M[c][c];
+                    for (int q = c; q < 4; ++q) M[r][q] -= f * M[c][q];
+                }
+        }
+        const double c0 = M[0][3] / M[0][0], c1 = M[1][3] / M[1][1], c2 = M[2][3] / M[2][2];
+        QVector<double> absdev;
+        for (int i = 0; i < n; ++i) {
+            const double x = (T[i] - tc) / ts;
+            base[i] = c0 + c1 * x + c2 * x * x;
+            dev[i] = y[i] - base[i];
+            if (use[i]) absdev << dev[i];
+        }
+        const double sd = std::max(robustSigma(absdev), noise);
+        for (int i = 0; i < n; ++i) use[i] = std::abs(dev[i]) < 2.5 * sd && std::abs(T[i] - T.first()) >= 5 && std::abs(T.last() - T[i]) >= 5;
+    }
+    double big = 0;
+    for (double v : dev) big = std::max(big, std::abs(v));
+    const double thr = std::max(8 * noise, 0.05 * big), lowLevel = std::max(2 * noise, 0.03 * big);
+    QVector<QPair<int, int>> spans;
+    for (int i = 0; i < n;) {
+        if (std::abs(dev[i]) <= thr) {
+            ++i;
+            continue;
+        }
+        const double sg = dev[i] > 0 ? 1 : -1;
+        int a = i, b = i;
+        while (a > 0 && dev[a - 1] * sg > lowLevel) --a;
+        while (b < n - 1 && dev[b + 1] * sg > lowLevel) ++b;
+        if (!spans.isEmpty() && a <= spans.last().second) spans.last().second = std::max(b, spans.last().second);
+        else spans << qMakePair(a, b);
+        i = b + 1;
+    }
+    // the first and last 5 K of a segment hold the start-up and end transients, not peaks
+    int e0 = 0, e1 = n - 1;
+    while (e0 < n - 1 && std::abs(T[e0] - T.first()) < 5) ++e0;
+    while (e1 > 0 && std::abs(T.last() - T[e1]) < 5) --e1;
+    for (int k = 0; k < spans.size(); ++k) {
+        const int a = spans[k].first, b = spans[k].second;
+        if (a <= e0 || b >= e1) continue;
+        const int pad = std::max(3, (b - a) / 5);
+        const int lo = std::max(k > 0 ? (spans[k - 1].second + a) / 2 : 0, a - pad);
+        const int hi = std::min(k + 1 < spans.size() ? (b + spans[k + 1].first) / 2 : n - 1, b + pad);
+        if (hi - lo < 6) continue;
+        Window w;
+        w.segment = segment;
+        w.from = std::min(T[lo], T[hi]), w.to = std::max(T[lo], T[hi]);
+        out << w;
+    }
+    return out;
+}
+
+}  // namespace thermal

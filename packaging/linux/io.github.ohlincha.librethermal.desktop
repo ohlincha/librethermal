@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=LibreThermal
+GenericName=Thermal analysis (TGA, DSC)
+Comment=Mass-loss steps, DSC peaks, enthalpies and glass transitions from thermal analysis exports (analysis only)
+Exec=LibreThermal %F
+Icon=io.github.ohlincha.librethermal
+Terminal=false
+Categories=Science;Chemistry;
+Keywords=TGA;TG;DTG;DSC;thermogravimetry;calorimetry;enthalpy;glass transition;
+StartupWMClass=LibreThermal

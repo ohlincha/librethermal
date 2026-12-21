@@ -1,0 +1,145 @@
+#include "core/checks.h"
+#include "core/numeric.h"
+
+#include <algorithm>
+
+namespace thermal {
+
+bool blocks(const Findings &f) {
+    return std::any_of(f.begin(), f.end(), [](const Finding &x) { return x.level == Finding::Stop; });
+}
+
+QString levelName(Finding::Level l) {
+    switch (l) {
+    case Finding::Note: return QStringLiteral("Note");
+    case Finding::Warning: return QStringLiteral("Warning");
+    case Finding::Stop: return QStringLiteral("Not reportable");
+    }
+    return {};
+}
+
+namespace {
+Finding make(Finding::Level l, const QString &t, const QString &a = {}) { return Finding{l, t, a}; }
+QString deg(double t) { return QStringLiteral("%1 °C").arg(t, 0, 'f', 0); }
+}  // namespace
+
+Findings checkRun(const Run &run, double minSampleMg) {
+    Findings out;
+    if (!(run.sampleMass > 0))
+        out << make(Finding::Note, QStringLiteral("Sample mass not known."),
+                    QStringLiteral("Enter it: enthalpies in J/g and the sample-mass check need it."));
+    else if (run.sampleMass < minSampleMg)
+        out << make(Finding::Warning,
+                    QStringLiteral("Sample mass %1 mg is below %2 mg: small steps and peaks come close to the noise.")
+                        .arg(run.sampleMass, 0, 'g', 3).arg(minSampleMg, 0, 'g', 3),
+                    QStringLiteral("Use more sample if the material allows, and repeat the run to see the scatter."));
+
+    if (mainHeating(run) < 0)
+        out << make(Finding::Stop, QStringLiteral("The run has no heating segment."),
+                    QStringLiteral("Open a run with a heating ramp; check that the temperature column is the sample temperature."));
+
+    if (!run.hasTime()) {
+        out << make(Finding::Note, QStringLiteral("No time column: the heating rate is unknown."),
+                    QStringLiteral("Export the time too; enthalpies and ΔCp need it."));
+    } else {
+        QVector<double> tm(run.time);
+        for (double &t : tm) t /= 60;
+        for (int k = 0; k < run.segments.size(); ++k) {
+            const Segment &g = run.segments[k];
+            const int n = g.end - g.begin;
+            if (g.type == SegmentType::Isothermal || n < 20 || !(std::abs(g.rate) > 0)) continue;
+            const double dt = (run.time[g.end - 1] - run.time[g.begin]) / (n - 1);
+            const int half = std::clamp(int(30 / std::max(dt, 1e-9)), 2, n / 4);
+            int off = 0, counted = 0;
+            for (int i = g.begin + half; i < g.end - half; ++i) {
+                const Line l = fitLine(tm, run.temp, i - half, i + half + 1);
+                if (!l.valid()) continue;
+                ++counted;
+                if (std::abs(l.b - g.rate) > kRateTolerance * std::abs(g.rate)) ++off;
+            }
+            if (counted > 0 && off > 0.05 * counted)
+                out << make(Finding::Warning,
+                            QStringLiteral("Heating rate not constant in segment %1 (%2, mean %3 K/min): %4 % of the points differ by more than %5 %.")
+                                .arg(k + 1).arg(segmentTypeName(g.type)).arg(g.rate, 0, 'f', 1)
+                                .arg(100.0 * off / counted, 0, 'f', 0).arg(kRateTolerance * 100, 0, 'f', 0),
+                            QStringLiteral("Check the programme and the furnace control; onsets and DTG peaks shift with the rate."));
+        }
+    }
+    if (run.hasMass()) {
+        for (int k = 0; k < run.segments.size(); ++k) {
+            const Segment &g = run.segments[k];
+            if (g.type == SegmentType::Heating && g.atmosphere == Atmosphere::Unknown) {
+                out << make(Finding::Note, QStringLiteral("Atmosphere not stated for segment %1.").arg(k + 1),
+                            QStringLiteral("Enter it: a step's meaning depends on it (carbon burns only in air)."));
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+Findings checkTga(const Run &run, const TgaResult &r, const TgaSettings &s) {
+    Findings out;
+    if (!r.ok) {
+        out << make(Finding::Stop, r.error, QStringLiteral("Open a TGA run with a mass column and a heating segment."));
+        return out;
+    }
+    const QString blankAdvice = QStringLiteral("Run a blank crucible with the same programme and subtract it.");
+    if (run.blankCorrected == Stated::Unknown)
+        out << make(Finding::Warning, QStringLiteral("No blank (buoyancy) correction stated."), blankAdvice + QStringLiteral(" Then set Blank subtracted."));
+    else if (run.blankCorrected == Stated::No)
+        out << make(Finding::Warning, QStringLiteral("No blank (buoyancy) correction applied: apparent mass changes of the crucible are in the result."),
+                    blankAdvice);
+    if (std::abs(r.driftPct) > s.driftLimitPct)
+        out << make(Finding::Warning,
+                    QStringLiteral("Mass changes by %1 % from %2 to %3, before the first step: drift or buoyancy.")
+                        .arg(r.driftPct, 0, 'f', 2).arg(deg(r.driftFromT), deg(r.driftToT)),
+                    QStringLiteral("Subtract a blank run, and let the balance settle under the purge gas before heating."));
+    if (r.steps.isEmpty())
+        out << make(Finding::Note, QStringLiteral("No mass-loss step above %1 %.").arg(s.minStepPct, 0, 'g', 2),
+                    QStringLiteral("Lower the smallest step, or check that the sample decomposes in this range."));
+    for (int k = 0; k < r.steps.size(); ++k) {
+        const Step &st = r.steps[k];
+        if (st.overlapsPrevious && k > 0)
+            out << make(Finding::Warning,
+                        QStringLiteral("Steps %1 and %2 overlap (DTG does not return to its low level between them): the mass loss is split at the DTG minimum, %3.")
+                            .arg(k).arg(k + 1).arg(deg(st.fromT)),
+                        QStringLiteral("Use a slower heating rate or a smaller sample to separate them, or report the combined loss."));
+        if (st.peakToNoise < kMinPeakToNoise)
+            out << make(Finding::Warning,
+                        QStringLiteral("Step %1 (%2): its DTG peak is only %3 times the DTG noise; it may be noise.")
+                            .arg(k + 1).arg(deg(st.peakT)).arg(st.peakToNoise, 0, 'f', 1),
+                        QStringLiteral("Use a wider DTG window, more sample, or repeat the run."));
+    }
+    return out;
+}
+
+Findings checkDsc(const Run &run, const QVector<DscPeak> &peaks, const QVector<GlassTransition> &glass, const DscSettings &s) {
+    Findings out;
+    if (!run.hasHeatFlow()) return out;
+    if (run.exoUp == Stated::Unknown)
+        out << make(Finding::Note, QStringLiteral("The file does not state the sign convention; exo %1 is used.").arg(s.exoUp ? "up" : "down"),
+                    QStringLiteral("Check it on a melting peak (endothermic) and switch Exo up / Exo down if needed."));
+    else if ((run.exoUp == Stated::Yes) != s.exoUp)
+        out << make(Finding::Warning,
+                    QStringLiteral("The file says exo %1, but exo %2 is used: endothermic and exothermic are swapped.")
+                        .arg(run.exoUp == Stated::Yes ? "up" : "down", s.exoUp ? "up" : "down"),
+                    QStringLiteral("Use the file's convention unless you know it is wrong."));
+    if (run.heatFlowArbitrary)
+        out << make(Finding::Note, QStringLiteral("The heat flow is not calibrated (µV or no unit): temperatures only, no enthalpy."),
+                    QStringLiteral("Export the calibrated heat flow (mW or W/g)."));
+    for (const DscPeak &p : peaks) {
+        const QString where = QStringLiteral("%1–%2").arg(p.window.from, 0, 'f', 0).arg(deg(p.window.to));
+        if (!p.ok) out << make(Finding::Stop, QStringLiteral("Peak %1: %2").arg(where, p.error), QStringLiteral("Choose a wider window."));
+        else if (!p.error.isEmpty()) out << make(Finding::Note, QStringLiteral("Peak %1: %2").arg(where, p.error));
+    }
+    for (const GlassTransition &g : glass) {
+        const QString where = QStringLiteral("%1–%2").arg(g.window.from, 0, 'f', 0).arg(deg(g.window.to));
+        if (!g.ok) out << make(Finding::Stop, QStringLiteral("Glass transition %1: %2").arg(where, g.error),
+                               QStringLiteral("Choose a window with straight parts before and after the step."));
+        else if (!g.error.isEmpty()) out << make(Finding::Note, QStringLiteral("Glass transition %1: %2").arg(where, g.error));
+    }
+    return out;
+}
+
+}  // namespace thermal

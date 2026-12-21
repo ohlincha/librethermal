@@ -1,0 +1,89 @@
+#include "core/analysis.h"
+
+#include <QTextStream>
+
+namespace thermal {
+
+Analysis analyse(const Run &run, Settings *s, bool followFile) {
+    Analysis a;
+    if (followFile && run.exoUp != Stated::Unknown) s->dsc.exoUp = run.exoUp == Stated::Yes;
+    a.findings << checkRun(run, run.hasMass() ? s->tga.minSampleMg : s->dsc.minSampleMg);
+    if (run.hasMass()) {
+        a.tga = analyseTga(run, s->tga);
+        a.findings << checkTga(run, a.tga, s->tga);
+    }
+    if (run.hasHeatFlow()) {
+        if (s->autoPeaks) {
+            s->peakWindows.clear();
+            for (int k = 0; k < run.segments.size(); ++k) s->peakWindows << suggestPeaks(run, k);
+        }
+        for (const Window &w : s->peakWindows) a.peaks << analysePeak(run, w, s->dsc);
+        for (const Window &w : s->glassWindows) a.glass << analyseGlass(run, w, s->dsc);
+        a.findings << checkDsc(run, a.peaks, a.glass, s->dsc);
+    }
+    // Stop findings first, then warnings, then notes
+    std::stable_sort(a.findings.begin(), a.findings.end(), [](const Finding &x, const Finding &y) { return x.level > y.level; });
+    return a;
+}
+
+namespace {
+QString num(double v, int prec) { return std::isfinite(v) ? QString::number(v, 'f', prec) : QStringLiteral("–"); }
+}  // namespace
+
+QString reportText(const Run &run, const Settings &s, const Analysis &a) {
+    QString out;
+    QTextStream t(&out);
+    t << "LibreThermal report: " << run.name << " (" << run.kindName() << ")\n";
+    if (!run.path.isEmpty()) t << "File: " << run.path << "\n";
+    t << "Sample mass: " << (run.sampleMass > 0 ? num(run.sampleMass, 3) + " mg" : QStringLiteral("not known")) << "\n";
+    t << "Segments:\n";
+    for (int k = 0; k < run.segments.size(); ++k) {
+        const Segment &g = run.segments[k];
+        t << "  " << k + 1 << ": " << segmentTypeName(g.type) << ", " << num(g.tStart, 1) << " to " << num(g.tEnd, 1) << " °C";
+        if (std::isfinite(g.rate) && g.type != SegmentType::Isothermal) t << ", " << num(g.rate, 2) << " K/min";
+        t << ", atmosphere " << atmosphereName(g.atmosphere) << "\n";
+    }
+    const bool blocked = blocks(a.findings);
+    if (run.hasMass() && a.tga.ok) {
+        const TgaResult &r = a.tga;
+        t << "\nTGA (segment " << r.segment + 1 << "), mass in % of " << num(r.refMass, 4) << (run.massPercent ? " %" : " mg")
+          << " at " << num(r.refT, 1) << " °C\n";
+        t << "DTG: " << r.smoothing() << "; noise " << QString::number(r.dtgNoise, 'g', 2) << " %/°C\n";
+        if (!blocked) {
+            for (int k = 0; k < r.steps.size(); ++k) {
+                const Step &st = r.steps[k];
+                t << "Step " << k + 1 << ": onset " << num(st.onset, 1) << " °C, DTG peak " << num(st.peakT, 1) << " °C, endset "
+                  << num(st.endset, 1) << " °C, mass loss " << num(st.lossPct, 2) << " %, residue " << num(st.residuePct, 2)
+                  << " % (" << atmosphereName(st.atmosphere) << ")\n";
+            }
+            t << "Residue at " << num(run.temp[run.segments[r.segment].end - 1], 0) << " °C: " << num(r.residuePct, 2) << " %\n";
+        }
+    }
+    if (run.hasHeatFlow() && !blocked) {
+        t << "\nDSC (exo " << (s.dsc.exoUp ? "up" : "down") << ", " << baselineName(s.dsc.baseline) << " baseline)\n";
+        for (const DscPeak &p : a.peaks) {
+            if (!p.ok) continue;
+            t << "Peak, segment " << p.window.segment + 1 << " (" << segmentTypeName(run.segments[p.window.segment].type) << "): "
+              << (p.endothermic ? "endothermic" : "exothermic") << ", onset " << num(p.onset, 1) << " °C, peak " << num(p.peakT, 1)
+              << " °C, endset " << num(p.endset, 1) << " °C, ΔH " << num(p.enthalpy, 1) << " J/g\n";
+        }
+        for (const GlassTransition &g : a.glass) {
+            if (!g.ok) continue;
+            t << "Glass transition: onset " << num(g.onset, 1) << " °C, midpoint " << num(g.midpoint, 1) << " °C, endset "
+              << num(g.endset, 1) << " °C, ΔCp " << num(g.deltaCp, 3) << " J/(g K)\n";
+        }
+    }
+    t << "\nFindings:\n";
+    if (a.findings.isEmpty()) t << "  none\n";
+    for (const Finding &f : a.findings) {
+        t << "  " << levelName(f.level) << ": " << f.text << "\n";
+        if (!f.advice.isEmpty()) t << "    What to do: " << f.advice << "\n";
+    }
+    if (!run.notes.isEmpty()) {
+        t << "\nReader notes:\n";
+        for (const QString &n : run.notes) t << "  " << n << "\n";
+    }
+    return out;
+}
+
+}  // namespace thermal

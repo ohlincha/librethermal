@@ -1,0 +1,373 @@
+// Synthetic tests: exports written in several layouts, simulated TGA and DSC runs with known steps and peaks.
+#include "core/analysis.h"
+#include "core/runfile.h"
+#include "core/simulate.h"
+
+#include <QCoreApplication>
+#include <QTemporaryDir>
+#include <cstdio>
+#include <functional>
+#include <random>
+
+using namespace thermal;
+
+namespace {
+int failures = 0;
+void check(bool ok, const char *what, double a = NAN, double b = NAN) {
+    if (!ok) {
+        std::printf("FAIL %s (%g vs %g)\n", what, a, b);
+        ++failures;
+    }
+}
+void near(double a, double b, double tol, const char *what) { check(std::abs(a - b) <= tol, what, a, b); }
+constexpr double kPi = 3.14159265358979323846;
+
+bool hasFinding(const Findings &f, Finding::Level l, const char *word) {
+    for (const Finding &x : f)
+        if (x.level == l && x.text.contains(QLatin1String(word), Qt::CaseInsensitive)) return true;
+    return false;
+}
+
+// a simple TGA programme: T(t) for t in s; mass in mg
+struct Prog {
+    QVector<double> t, T, m;
+};
+Prog tgaProgramme(double hold, double T0, double T1, double ratePerMin, std::function<double(double)> mass, double dt = 2) {
+    Prog p;
+    const double rate = ratePerMin / 60, total = hold + (T1 - T0) / rate;
+    for (double t = 0; t <= total + 1e-9; t += dt) {
+        const double T = t < hold ? T0 : T0 + (t - hold) * rate;
+        p.t << t, p.T << T, p.m << mass(T);
+    }
+    return p;
+}
+double logistic(double T, double c, double w) { return 1 / (1 + std::exp(-(T - c) / w)); }
+
+QByteArray loc(double v, int prec, bool comma) {
+    QByteArray s = QByteArray::number(v, 'f', prec);
+    if (comma) s.replace('.', ',');
+    return s;
+}
+
+void testReaders() {
+    const Prog p = tgaProgramme(120, 30, 600, 10, [](double T) { return 12.5 * (1 - 0.05 * logistic(T, 300, 10)); });
+    {   // (a) comma-separated, English, metadata, minutes, a DTG column
+        QByteArray f = "Sample: x\nSample mass: 12.5 mg\nAtmosphere: Nitrogen\nBuoyancy correction: applied\n\n"
+                       "Time (min),Temperature (°C),Weight (mg),Deriv. Weight (%/°C)\n";
+        for (int i = 0; i < p.t.size(); ++i)
+            f += loc(p.t[i] / 60, 4, false) + "," + loc(p.T[i], 3, false) + "," + loc(p.m[i], 5, false) + ",0.0\n";
+        Run r;
+        QString err;
+        check(readTextData(f, "a", &r, &err), "csv read");
+        check(r.hasMass() && !r.massPercent && r.hasTime() && !r.dtgFile.isEmpty(), "csv columns");
+        near(r.sampleMass, 12.5, 1e-9, "csv sample mass");
+        near(r.time.last(), p.t.last(), 0.01, "csv minutes to s");
+        near(r.temp[10], p.T[10], 1e-3, "csv temperature");
+        check(r.blankCorrected == Stated::Yes, "csv blank stated");
+        check(r.segments.size() == 2 && r.segments[0].type == SegmentType::Isothermal && r.segments[1].type == SegmentType::Heating,
+              "csv segments iso + heating", r.segments.size());
+        if (r.segments.size() == 2) {
+            near(r.segments[1].rate, 10, 0.05, "csv heating rate");
+            check(r.segments[1].atmosphere == Atmosphere::Inert, "csv atmosphere");
+        }
+    }
+    {   // (b) semicolon, decimal comma, slash units, percent mass, heat flow, a segment column (heating, cooling)
+        QByteArray f = "#FORMAT:;NETZSCH5\n#SAMPLE MASS /mg:;8,20\n#ATMOSPHERE:;synthetic air\n"
+                       "##Temp./°C;Time/min;DSC/(mW/mg);Mass/%;Segment\n";
+        for (int i = 0; i < 300; ++i) {
+            const double T = 30 + i, t = i / 10.0;
+            f += loc(T, 2, true) + ";" + loc(t, 3, true) + ";" + loc(-0.1, 4, true) + ";" + loc(100 - i * 0.001, 4, true) + ";1\n";
+        }
+        for (int i = 0; i < 200; ++i) {
+            const double T = 329 - i, t = 30 + i / 10.0;
+            f += loc(T, 2, true) + ";" + loc(t, 3, true) + ";" + loc(0.1, 4, true) + ";" + loc(99.7, 4, true) + ";2\n";
+        }
+        Run r;
+        QString err;
+        check(readTextData(f, "b", &r, &err), "semicolon read");
+        near(r.sampleMass, 8.2, 1e-9, "semicolon sample mass");
+        check(r.massPercent && r.heatFlowPerGram, "semicolon units");
+        near(r.temp[1], 31, 1e-9, "decimal comma");
+        near(r.mass[1], 99.999, 1e-9, "decimal comma mass");
+        check(r.segments.size() == 2 && r.segments[1].type == SegmentType::Cooling, "segment column", r.segments.size());
+        check(!r.segments.isEmpty() && r.segments[0].atmosphere == Atmosphere::Air, "semicolon atmosphere");
+    }
+    {   // (c) tab-separated, a units row, kelvin, seconds, sample and programme temperatures, a °C/min column
+        QByteArray f = "Run information\tx\nTime\tProgram Temperature\tSample Temperature\tMass\tHeating rate\n"
+                       "s\tK\tK\tmg\t°C/min\n";
+        for (int i = 0; i < p.t.size(); ++i)
+            f += loc(p.t[i], 1, false) + "\t" + loc(p.T[i] + 273.15 + 2, 3, false) + "\t" + loc(p.T[i] + 273.15, 3, false) + "\t" +
+                 loc(p.m[i], 5, false) + "\t10\n";
+        Run r;
+        QString err;
+        check(readTextData(f, "c", &r, &err), "tab read");
+        near(r.temp[50], p.T[50], 1e-3, "kelvin to °C, sample temperature chosen");
+        near(r.time[50], p.t[50], 1e-6, "seconds");
+        check(r.hasMass() && !r.hasHeatFlow(), "tab columns");
+    }
+    {   // (d) whitespace, names apart by two spaces, DSC in W/g; heating, hold, cooling without a segment column
+        QByteArray f = "Exo Up\nSample mass 5.1 mg\nTime (min)  Temperature (°C)  Heat Flow (W/g)\n";
+        double t = 0;
+        auto row = [&](double T) {
+            f += loc(t / 60, 4, false) + "   " + loc(T, 3, false) + "   " + loc(-0.2, 4, false) + "\n";
+            t += 1;
+        };
+        for (int i = 0; i < 900; ++i) row(25 + i / 6.0);   // 10 K/min to 175 °C
+        for (int i = 0; i < 300; ++i) row(175);             // 5 min hold
+        for (int i = 0; i < 900; ++i) row(175 - i / 6.0);
+        Run r;
+        QString err;
+        check(readTextData(f, "d", &r, &err), "whitespace read");
+        check(r.exoUp == Stated::Yes, "exo up stated");
+        near(r.sampleMass, 5.1, 1e-9, "whitespace sample mass");
+        check(r.heatFlowPerGram, "W/g");
+        check(r.segments.size() == 3 && r.segments[0].type == SegmentType::Heating && r.segments[1].type == SegmentType::Isothermal &&
+                  r.segments[2].type == SegmentType::Cooling,
+              "heat / hold / cool split", r.segments.size());
+        if (r.segments.size() == 3) near(r.segments[2].rate, -10, 0.1, "cooling rate");
+    }
+    {   // (e) two blocks with repeated headers (one per segment), mass change in %
+        QByteArray f = "Temperature [°C];Time [s];Mass change [%]\n";
+        for (int i = 0; i < 100; ++i) f += loc(30 + i, 1, false) + ";" + loc(i * 6, 0, false) + ";" + loc(-i * 0.01, 3, false) + "\n";
+        f += "\nSegment 2\nTemperature [°C];Time [s];Mass change [%]\n";
+        for (int i = 0; i < 100; ++i) f += loc(130, 1, false) + ";" + loc(600 + i * 6, 0, false) + ";-1.0\n";
+        Run r;
+        QString err;
+        check(readTextData(f, "e", &r, &err), "blocks read");
+        near(r.mass[0], 100, 1e-9, "mass change + 100 %");
+        check(r.segments.size() == 2 && r.segments[1].type == SegmentType::Isothermal, "blocks as segments", r.segments.size());
+    }
+    {   // not a thermal export
+        Run r;
+        QString err;
+        check(!readTextData("a,b\n1,2\n3,4\n5,6\n7,8\n9,10\n", "x", &r, &err), "unknown columns rejected");
+    }
+}
+
+void testTga() {
+    Settings s;
+    const Run air = simulateTga(Atmosphere::Air);
+    Analysis a = analyse(air, &s);
+    check(a.tga.ok, "tga ok");
+    const QVector<SimStep> truth = simulatedTgaSteps(Atmosphere::Air);
+    check(a.tga.steps.size() == truth.size(), "three steps in air", a.tga.steps.size(), truth.size());
+    double left = 100;
+    for (int k = 0; k < std::min(a.tga.steps.size(), truth.size()); ++k) {
+        const Step &st = a.tga.steps[k];
+        near(st.peakT, truth[k].centre, 3, "DTG peak temperature");
+        near(st.lossPct, truth[k].lossPct, 0.12, "mass loss");
+        check(st.onset < st.peakT && st.peakT < st.endset, "onset < peak < endset", st.onset, st.endset);
+        // a logistic step of width w: tangent onset at centre - 2w
+        left -= truth[k].lossPct;
+    }
+    near(a.tga.residuePct, left, 0.05, "residue");
+    if (a.tga.steps.size() >= 2) near(a.tga.steps[1].onset, 465 - 2 * 10, 3, "PVDF tangent onset");
+    check(a.tga.window >= 5 && a.tga.window % 2 == 1, "odd SG window");
+    check(!blocks(a.findings), "simulated TGA reportable");
+    check(!hasFinding(a.findings, Finding::Warning, "blank"), "blank stated in simulation");
+    const QString rep = reportText(air, s, a);
+    check(rep.contains("Step 1") && rep.contains("Savitzky"), "report text");
+
+    Settings si;
+    const Analysis b = analyse(simulateTga(Atmosphere::Inert), &si);
+    check(b.tga.steps.size() == 2, "two steps in inert gas", b.tga.steps.size());
+
+    Settings sr;
+    sr.tga.refAtTemperature = true, sr.tga.refTemp = 200;
+    const Analysis c = analyse(air, &sr);
+    if (c.tga.steps.size() == 3) near(c.tga.steps[1].lossPct, 4.0 / 0.985, 0.12, "loss relative to the mass at 200 °C");
+
+    // Savitzky–Golay derivative of a parabola is exact, also at the ends
+    QVector<double> y;
+    for (int i = 0; i < 50; ++i) y << 3 + 2 * i + 0.5 * i * i;
+    const QVector<double> d = savitzkyGolay(y, 7, 2, 1);
+    near(d[0], 2, 1e-9, "SG derivative at the start");
+    near(d[25], 27, 1e-9, "SG derivative inside");
+    near(d[49], 51, 1e-9, "SG derivative at the end");
+}
+
+Run dscPeakRun(double H, double c, double sigma, bool sloped) {
+    Run r;
+    r.sampleMass = 4;
+    r.heatFlowPerGram = true;
+    r.exoUp = Stated::No;   // endo up: the signal is endothermic positive
+    const double beta = 10.0 / 60;
+    for (double t = 0; t <= 1200; t += 0.5) {
+        const double T = 50 + beta * t;
+        const double base = sloped ? 0.1 + 0.002 * (T - 50) : 0.1;
+        r.time << t, r.temp << T;
+        r.heatFlow << base + H * beta * std::exp(-0.5 * (T - c) * (T - c) / (sigma * sigma)) / (sigma * std::sqrt(2 * kPi));
+    }
+    detectSegments(&r);
+    return r;
+}
+
+void testDsc() {
+    const Run r = dscPeakRun(80, 150, 4, true);
+    DscSettings s;
+    s.exoUp = false;
+    const DscPeak p = analysePeak(r, Window{0, 120, 180}, s);
+    check(p.ok && p.endothermic, "dsc peak found");
+    near(p.enthalpy, 80, 0.8, "enthalpy, linear baseline (1 %)");
+    near(p.peakT, 150, 0.3, "dsc peak temperature");
+    near(p.onset, 150 - 2 * 4, 0.6, "dsc onset (Gaussian: centre - 2 sigma)");
+    near(p.endset, 150 + 2 * 4, 0.6, "dsc endset");
+    s.baseline = BaselineKind::Sigmoidal;
+    const DscPeak q = analysePeak(r, Window{0, 120, 180}, s);
+    near(q.enthalpy, 80, 1.6, "enthalpy, sigmoidal baseline (2 %)");
+    // the same signal read as exo up: an exothermic peak of -80 J/g
+    s.exoUp = true, s.baseline = BaselineKind::Linear;
+    const DscPeak x = analysePeak(r, Window{0, 120, 180}, s);
+    check(!x.endothermic, "exo up flips the sign");
+    near(x.enthalpy, -80, 0.8, "exothermic enthalpy");
+
+    // glass transition: a step of dCp = 0.3 J/(g K) at 100 °C on a sloped line
+    Run g;
+    g.heatFlowPerGram = true;
+    g.exoUp = Stated::No;
+    const double beta = 10.0 / 60;
+    for (double t = 0; t <= 900; t += 0.5) {
+        const double T = 30 + beta * t;
+        g.time << t, g.temp << T, g.heatFlow << 0.05 + 0.0005 * T + 0.3 * beta * logistic(T, 100, 1.5);
+    }
+    detectSegments(&g);
+    DscSettings gs;
+    gs.exoUp = false;
+    const GlassTransition tg = analyseGlass(g, Window{0, 70, 130}, gs);
+    check(tg.ok, "glass transition found");
+    near(tg.midpoint, 100, 0.5, "Tg midpoint");
+    near(tg.deltaCp, 0.3, 0.015, "dCp (5 %)");
+    check(tg.onset < tg.midpoint && tg.midpoint < tg.endset, "Tg onset < midpoint < endset");
+
+    // the simulated separator: two melting peaks on heating, found and integrated
+    Settings ss;
+    const Run sep = simulateDsc();
+    const Analysis a = analyse(sep, &ss);
+    QVector<DscPeak> heating;
+    for (const DscPeak &pk : a.peaks)
+        if (pk.ok && sep.segments[pk.window.segment].type == SegmentType::Heating) heating << pk;
+    const QVector<SimPeak> truth = simulatedDscHeatingPeaks();
+    check(heating.size() == truth.size(), "two melting peaks", heating.size());
+    for (int k = 0; k < std::min(heating.size(), truth.size()); ++k) {
+        near(heating[k].peakT, truth[k].centre, 1, "melting peak temperature");
+        near(heating[k].enthalpy, truth[k].enthalpy, 0.05 * truth[k].enthalpy, "melting enthalpy (5 %)");
+        check(heating[k].endothermic, "melting is endothermic");
+    }
+    check(ss.dsc.exoUp, "exo up taken from the file");
+}
+
+void testChecks() {
+    {   // blank not stated, small sample
+        Run r = simulateTga();
+        r.blankCorrected = Stated::Unknown;
+        r.sampleMass = 1.0;
+        Settings s;
+        const Analysis a = analyse(r, &s);
+        check(hasFinding(a.findings, Finding::Warning, "blank"), "blank warning");
+        check(hasFinding(a.findings, Finding::Warning, "sample mass"), "sample mass warning");
+    }
+    auto runOf = [](const Prog &p) {
+        Run r;
+        r.time = p.t, r.temp = p.T, r.mass = p.m, r.sampleMass = p.m.first(), r.blankCorrected = Stated::Yes;
+        detectSegments(&r);
+        for (Segment &g : r.segments) g.atmosphere = Atmosphere::Inert;
+        return r;
+    };
+    {   // drift before the first step
+        const Run r = runOf(tgaProgramme(0, 30, 600, 10, [](double T) { return 10 * (1 + 0.0002 * (T - 30) - 0.05 * logistic(T, 450, 10)); }));
+        Settings s;
+        const Analysis a = analyse(r, &s);
+        check(hasFinding(a.findings, Finding::Warning, "before the first step"), "drift warning");
+    }
+    {   // overlapping steps
+        const Run r = runOf(tgaProgramme(0, 30, 600, 10, [](double T) {
+            return 10 * (1 - 0.05 * logistic(T, 300, 8) - 0.05 * logistic(T, 350, 8));
+        }));
+        Settings s;
+        const Analysis a = analyse(r, &s);
+        check(a.tga.steps.size() == 2, "two overlapping steps found", a.tga.steps.size());
+        check(hasFinding(a.findings, Finding::Warning, "overlap"), "overlap warning");
+        if (a.tga.steps.size() == 2) near(a.tga.steps[0].lossPct + a.tga.steps[1].lossPct, 10, 0.2, "overlapping steps add up");
+    }
+    {   // heating rate not constant: 10 K/min, then 5 K/min
+        Prog p;
+        for (double t = 0, T = 30; T < 600; t += 2) {
+            p.t << t, p.T << T, p.m << 10 * (1 - 0.05 * logistic(T, 450, 10));
+            T += (T < 300 ? 10.0 : 5.0) / 60 * 2;
+        }
+        const Run r = runOf(p);
+        Settings s;
+        const Analysis a = analyse(r, &s);
+        check(hasFinding(a.findings, Finding::Warning, "heating rate not constant"), "rate warning");
+    }
+    {   // DTG noise comparable to the step
+        std::mt19937 rng(3);
+        std::normal_distribution<double> noise(0, 0.004);
+        const Run r = runOf(tgaProgramme(0, 30, 700, 10, [&](double T) { return 10 * (1 - 0.01 * logistic(T, 400, 15)) + noise(rng); }, 1));
+        Settings s;
+        const Analysis a = analyse(r, &s);
+        check(hasFinding(a.findings, Finding::Warning, "DTG noise"), "DTG noise warning", a.tga.steps.size());
+    }
+    {   // no heating: a Stop blocks the result
+        Run r;
+        for (int i = 0; i < 200; ++i) r.time << i * 6, r.temp << 600 - i, r.mass << 10;
+        detectSegments(&r);
+        Settings s;
+        const Analysis a = analyse(r, &s);
+        check(blocks(a.findings), "cooling only: not reportable");
+    }
+}
+
+void testJson() {
+    QTemporaryDir dir;
+    for (int kind = 0; kind < 2; ++kind) {
+        const Run r = kind == 0 ? simulateTga() : simulateDsc();
+        Settings s;
+        s.tga.dtgWindowK = 7;
+        s.dsc.baseline = BaselineKind::Sigmoidal;
+        if (kind == 1) s.glassWindows << Window{1, 40, 80};
+        const Analysis a = analyse(r, &s);
+        const QString path = dir.filePath(kind == 0 ? "tga.json" : "dsc.json");
+        QString err;
+        check(writeRunFile(path, r, s, a, &err), "write run file");
+        check(isRunFile(path), "run file recognised");
+        Run r2;
+        Settings s2;
+        check(readRunFile(path, &r2, &s2, &err), "read run file");
+        check(r2.size() == r.size() && r2.temp == r.temp && r2.mass == r.mass && r2.heatFlow == r.heatFlow && r2.time == r.time,
+              "data round trip");
+        check(r2.sampleMass == r.sampleMass && r2.blankCorrected == r.blankCorrected && r2.exoUp == r.exoUp, "metadata round trip");
+        check(r2.segments.size() == r.segments.size(), "segments round trip");
+        for (int k = 0; k < std::min(r.segments.size(), r2.segments.size()); ++k)
+            check(r2.segments[k].begin == r.segments[k].begin && r2.segments[k].type == r.segments[k].type &&
+                      r2.segments[k].atmosphere == r.segments[k].atmosphere, "segment round trip");
+        check(s2.tga.dtgWindowK == 7 && s2.dsc.baseline == BaselineKind::Sigmoidal && s2.glassWindows.size() == s.glassWindows.size() &&
+                  s2.peakWindows.size() == s.peakWindows.size(), "settings round trip");
+        const Analysis a2 = analyse(r2, &s2);
+        check(a2.tga.steps.size() == a.tga.steps.size() && a2.peaks.size() == a.peaks.size(), "results again");
+        for (int k = 0; k < std::min(a.tga.steps.size(), a2.tga.steps.size()); ++k)
+            near(a2.tga.steps[k].lossPct, a.tga.steps[k].lossPct, 1e-9, "same step after reading");
+        for (int k = 0; k < std::min(a.peaks.size(), a2.peaks.size()); ++k)
+            near(a2.peaks[k].enthalpy, a.peaks[k].enthalpy, 1e-9, "same enthalpy after reading");
+    }
+    Run r;
+    Settings s;
+    QString err;
+    check(!runFromJson("{\"format\":\"other\"}", &r, &s, &err), "foreign JSON rejected");
+}
+}  // namespace
+
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    testReaders();
+    testTga();
+    testDsc();
+    testChecks();
+    testJson();
+    if (failures) {
+        std::printf("%d failures\n", failures);
+        return 1;
+    }
+    std::printf("all tests passed\n");
+    return 0;
+}

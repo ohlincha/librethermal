@@ -1,0 +1,196 @@
+#include "core/runfile.h"
+
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+
+namespace thermal {
+
+namespace {
+
+QJsonArray arr(const QVector<double> &v) {
+    QJsonArray a;
+    for (double x : v) a.append(std::isfinite(x) ? QJsonValue(x) : QJsonValue());
+    return a;
+}
+
+QVector<double> vec(const QJsonValue &v) {
+    QVector<double> out;
+    for (const QJsonValue &x : v.toArray()) out << (x.isDouble() ? x.toDouble() : NAN);
+    return out;
+}
+
+QJsonValue numv(double x) { return std::isfinite(x) ? QJsonValue(x) : QJsonValue(); }
+double numf(const QJsonValue &v) { return v.isDouble() ? v.toDouble() : NAN; }
+
+QString stated(Stated s) { return s == Stated::Yes ? "yes" : s == Stated::No ? "no" : "unknown"; }
+Stated stated(const QString &s) { return s == "yes" ? Stated::Yes : s == "no" ? Stated::No : Stated::Unknown; }
+
+QString typeName(SegmentType t) { return segmentTypeName(t); }
+SegmentType typeFrom(const QString &s) {
+    return s == "cooling" ? SegmentType::Cooling : s == "isothermal" ? SegmentType::Isothermal : SegmentType::Heating;
+}
+
+QJsonObject window(const Window &w) { return {{"segment", w.segment + 1}, {"from", numv(w.from)}, {"to", numv(w.to)}}; }
+Window window(const QJsonValue &v) {
+    const QJsonObject o = v.toObject();
+    return Window{o["segment"].toInt() - 1, numf(o["from"]), numf(o["to"])};
+}
+
+}  // namespace
+
+QByteArray runToJson(const Run &run, const Settings &s, const Analysis &a) {
+    QJsonObject data{{"temperature_C", arr(run.temp)}};
+    if (run.hasTime()) data["time_s"] = arr(run.time);
+    if (run.hasMass()) data["mass"] = arr(run.mass), data["massUnit"] = run.massPercent ? "%" : "mg";
+    if (run.hasHeatFlow())
+        data["heatFlow"] = arr(run.heatFlow),
+        data["heatFlowUnit"] = run.heatFlowArbitrary ? "arbitrary" : run.heatFlowPerGram ? "W/g" : "mW";
+    QJsonArray segs;
+    for (const Segment &g : run.segments)
+        segs.append(QJsonObject{{"begin", g.begin}, {"end", g.end}, {"type", typeName(g.type)}, {"rate_K_min", numv(g.rate)},
+                                {"atmosphere", g.atmosphere == Atmosphere::Unknown ? QString("unknown") : atmosphereName(g.atmosphere)}});
+    QJsonArray pw, gw;
+    for (const Window &w : s.peakWindows) pw.append(window(w));
+    for (const Window &w : s.glassWindows) gw.append(window(w));
+    const QJsonObject settings{
+        {"tga", QJsonObject{{"reference", s.tga.refAtTemperature ? "temperature" : "initial"}, {"referenceTemp_C", s.tga.refTemp},
+                            {"dtgWindow_K", s.tga.dtgWindowK}, {"dtgOrder", s.tga.dtgOrder}, {"minStep_pct", s.tga.minStepPct},
+                            {"minSampleMass_mg", s.tga.minSampleMg}, {"driftLimit_pct", s.tga.driftLimitPct}}},
+        {"dsc", QJsonObject{{"exoUp", s.dsc.exoUp}, {"baseline", baselineName(s.dsc.baseline)}, {"minSampleMass_mg", s.dsc.minSampleMg},
+                            {"autoPeaks", s.autoPeaks}, {"peakWindows", pw}, {"glassWindows", gw}}}};
+
+    QJsonArray steps, peaks, glass, findings;
+    for (const Step &st : a.tga.steps)
+        steps.append(QJsonObject{{"onset_C", numv(st.onset)}, {"peak_C", numv(st.peakT)}, {"endset_C", numv(st.endset)},
+                                 {"massLoss_pct", numv(st.lossPct)}, {"residue_pct", numv(st.residuePct)},
+                                 {"dtgPeak_pct_per_C", numv(st.dtgPeak)}, {"atmosphere", atmosphereName(st.atmosphere)}});
+    for (const DscPeak &p : a.peaks)
+        if (p.ok)
+            peaks.append(QJsonObject{{"segment", p.window.segment + 1}, {"endothermic", p.endothermic}, {"onset_C", numv(p.onset)},
+                                     {"peak_C", numv(p.peakT)}, {"endset_C", numv(p.endset)}, {"enthalpy_J_g", numv(p.enthalpy)}});
+    for (const GlassTransition &g : a.glass)
+        if (g.ok)
+            glass.append(QJsonObject{{"segment", g.window.segment + 1}, {"onset_C", numv(g.onset)}, {"midpoint_C", numv(g.midpoint)},
+                                     {"endset_C", numv(g.endset)}, {"deltaCp_J_gK", numv(g.deltaCp)}});
+    for (const Finding &f : a.findings)
+        findings.append(QJsonObject{{"level", levelName(f.level)}, {"text", f.text}, {"advice", f.advice}});
+    QJsonObject results{{"steps", steps}, {"peaks", peaks}, {"glassTransitions", glass}, {"findings", findings}};
+    if (a.tga.ok)
+        results["tga"] = QJsonObject{{"residue_pct", numv(a.tga.residuePct)}, {"dtg", a.tga.smoothing()},
+                                     {"referenceMass", numv(a.tga.refMass)}};
+
+    const QJsonObject root{{"format", kRunFileFormat},
+                           {"version", kRunFileVersion},
+                           {"program", QStringLiteral("LibreThermal")},
+                           {"name", run.name},
+                           {"source", run.path},
+                           {"sourceFormat", run.format},
+                           {"sampleMass_mg", numv(run.sampleMass)},
+                           {"blankSubtracted", stated(run.blankCorrected)},
+                           {"exoUpInFile", stated(run.exoUp)},
+                           {"notes", QJsonArray::fromStringList(run.notes)},
+                           {"data", data},
+                           {"segments", segs},
+                           {"settings", settings},
+                           {"results", results}};
+    return QJsonDocument(root).toJson(QJsonDocument::Indented);
+}
+
+bool runFromJson(const QByteArray &json, Run *run, Settings *s, QString *error) {
+    QJsonParseError pe;
+    const QJsonDocument doc = QJsonDocument::fromJson(json, &pe);
+    const QJsonObject o = doc.object();
+    if (doc.isNull() || o["format"].toString() != kRunFileFormat) {
+        if (error) *error = QStringLiteral("Not a LibreThermal run file.");
+        return false;
+    }
+    if (o["version"].toInt() > kRunFileVersion) {
+        if (error) *error = QStringLiteral("Written by a newer LibreThermal (file version %1).").arg(o["version"].toInt());
+        return false;
+    }
+    *run = Run{};
+    run->name = o["name"].toString();
+    run->path = o["source"].toString();
+    run->format = o["sourceFormat"].toString();
+    run->sampleMass = numf(o["sampleMass_mg"]);
+    run->blankCorrected = stated(o["blankSubtracted"].toString());
+    run->exoUp = stated(o["exoUpInFile"].toString());
+    for (const QJsonValue &n : o["notes"].toArray()) run->notes << n.toString();
+    const QJsonObject d = o["data"].toObject();
+    run->temp = vec(d["temperature_C"]);
+    run->time = vec(d["time_s"]);
+    run->mass = vec(d["mass"]);
+    run->massPercent = d["massUnit"].toString() == "%";
+    run->heatFlow = vec(d["heatFlow"]);
+    run->heatFlowPerGram = d["heatFlowUnit"].toString() == "W/g";
+    run->heatFlowArbitrary = d["heatFlowUnit"].toString() == "arbitrary";
+    const int n = run->size();
+    if (n == 0 || (!run->time.isEmpty() && run->time.size() != n) || (!run->mass.isEmpty() && run->mass.size() != n) ||
+        (!run->heatFlow.isEmpty() && run->heatFlow.size() != n) || (run->mass.isEmpty() && run->heatFlow.isEmpty())) {
+        if (error) *error = QStringLiteral("The run file's data columns are missing or of different lengths.");
+        return false;
+    }
+    for (const QJsonValue &v : o["segments"].toArray()) {
+        const QJsonObject g = v.toObject();
+        Segment seg;
+        seg.begin = g["begin"].toInt(), seg.end = g["end"].toInt();
+        if (seg.begin < 0 || seg.end > n || seg.end <= seg.begin) {
+            if (error) *error = QStringLiteral("The run file's segments do not fit its data.");
+            return false;
+        }
+        seg.type = typeFrom(g["type"].toString());
+        seg.rate = numf(g["rate_K_min"]);
+        seg.atmosphere = atmosphereFromName(g["atmosphere"].toString());
+        seg.tStart = run->temp[seg.begin], seg.tEnd = run->temp[seg.end - 1];
+        run->segments << seg;
+    }
+    if (run->segments.isEmpty()) detectSegments(run);
+    const QJsonObject st = o["settings"].toObject(), t = st["tga"].toObject(), c = st["dsc"].toObject();
+    *s = Settings{};
+    s->tga.refAtTemperature = t["reference"].toString() == "temperature";
+    s->tga.refTemp = t["referenceTemp_C"].toDouble(s->tga.refTemp);
+    s->tga.dtgWindowK = t["dtgWindow_K"].toDouble(s->tga.dtgWindowK);
+    s->tga.dtgOrder = t["dtgOrder"].toInt(s->tga.dtgOrder);
+    s->tga.minStepPct = t["minStep_pct"].toDouble(s->tga.minStepPct);
+    s->tga.minSampleMg = t["minSampleMass_mg"].toDouble(s->tga.minSampleMg);
+    s->tga.driftLimitPct = t["driftLimit_pct"].toDouble(s->tga.driftLimitPct);
+    s->dsc.exoUp = c["exoUp"].toBool(true);
+    s->dsc.baseline = c["baseline"].toString() == "sigmoidal" ? BaselineKind::Sigmoidal : BaselineKind::Linear;
+    s->dsc.minSampleMg = c["minSampleMass_mg"].toDouble(s->dsc.minSampleMg);
+    s->autoPeaks = c["autoPeaks"].toBool(true);
+    for (const QJsonValue &w : c["peakWindows"].toArray()) s->peakWindows << window(w);
+    for (const QJsonValue &w : c["glassWindows"].toArray()) s->glassWindows << window(w);
+    return true;
+}
+
+bool writeRunFile(const QString &path, const Run &run, const Settings &s, const Analysis &a, QString *error) {
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly) || f.write(runToJson(run, s, a)) < 0 || !f.commit()) {
+        if (error) *error = QStringLiteral("Cannot write %1: %2").arg(QFileInfo(path).fileName(), f.errorString());
+        return false;
+    }
+    return true;
+}
+
+bool readRunFile(const QString &path, Run *run, Settings *s, QString *error) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (error) *error = QStringLiteral("Cannot open %1: %2").arg(QFileInfo(path).fileName(), f.errorString());
+        return false;
+    }
+    if (!runFromJson(f.readAll(), run, s, error)) return false;
+    return true;
+}
+
+bool isRunFile(const QString &path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    const QByteArray all = f.readAll();   // keys are written in alphabetical order: "format" comes after the data
+    return all.trimmed().startsWith('{') && all.contains(QByteArray("\"format\": \"") + kRunFileFormat + '"');
+}
+
+}  // namespace thermal
