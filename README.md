@@ -18,6 +18,7 @@ The screenshot shows the simulator's TGA of an LFP cathode coating in air (illus
   segment). Sample mass, atmosphere, blank correction and the sign convention are read from the header when stated.
 - Its own run files (.json: data, settings and results), opened like a fresh run.
 - TA Instruments Q series data files (.001, .002 ...; [layout](docs/ta-q-series.md)): tried on SDT Q600 files; no TGA Q500 file has been tried.
+- Excel exports (.xls) of a TGA run from TA Instruments TRIOS ([layout](docs/ta-trios.md)): the sheets of the method steps, with the purge gas of each step.
 - TA Instruments TRIOS data files (.tri; [layout](docs/ta-trios.md)) of a TGA: worked out from one file of a TGA5500. Another file version, or a file without weight (DSC), is refused.
 
 ## What it reports

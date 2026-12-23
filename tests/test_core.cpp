@@ -5,9 +5,13 @@
 #include "core/simulate.h"
 #include "core/ta_qseries.h"
 #include "core/ta_trios.h"
+#include "core/ta_trios_xls.h"
+#include "core/xls.h"
 
+#include <QtEndian>
 #include <QCoreApplication>
 #include <QTemporaryDir>
+#include <QVariant>
 #include <cstdio>
 #include <functional>
 #include <random>
@@ -1031,6 +1035,252 @@ void testTrios() {
     refused(f.bytes(), "fewer than five", "no data");
 }
 
+// An Excel workbook made here: BIFF8 records in an OLE compound file. Texts in the shared table, which is cut into
+// records of 40 bytes; numbers in turn as float64, short number, row of numbers and result of a formula.
+struct XlsFile {
+    struct Sheet {
+        QString name;
+        QVector<QVector<QVariant>> rows;
+    };
+    QVector<Sheet> sheets;
+    int version = 0x0600;
+    bool filePass = false;
+    QString stream = QStringLiteral("Workbook");
+
+    static QByteArray le(quint64 v, int n) { return TriFile::le(v, n); }
+    static QByteArray f64(double v) { return TriFile::f64(v); }
+    static QByteArray rec(int type, const QByteArray &b) { return le(type, 2) + le(b.size(), 2) + b; }
+    static QByteArray wide(const QString &s) {
+        QByteArray b;
+        for (QChar c : s) b += le(c.unicode(), 2);
+        return b;
+    }
+    static QByteArray place(int r, int c) { return le(r, 2) + le(c, 2) + le(15, 2); }
+    static quint32 rk(double hundredths) { return quint32(qint32(hundredths) * 4) | 3; }   // an integer, times 1/100
+
+    // the table of texts, a new record each time 40 bytes are full
+    static QByteArray sst(const QStringList &texts) {
+        QByteArray all, part = le(texts.size(), 4) + le(texts.size(), 4);
+        int type = 0xfc;
+        auto flush = [&] { all += rec(type, part), part.clear(), type = 0x3c; };
+        for (const QString &s : texts) {
+            const bool two = std::any_of(s.begin(), s.end(), [](QChar c) { return c.unicode() > 255; }), rich = s.size() % 5 == 0;
+            if (part.size() > 36) flush();
+            part += le(s.size(), 2) + le((two ? 1 : 0) | (rich ? 8 : 0), 1) + (rich ? le(1, 2) : QByteArray());
+            for (QChar c : s) {
+                if (part.size() + (two ? 2 : 1) > 40) flush(), part += char(two);
+                part += le(c.unicode(), two ? 2 : 1);
+            }
+            if (rich) part += le(0, 4);
+        }
+        flush();
+        return all;
+    }
+    QByteArray sheetBytes(const Sheet &s, QStringList *texts) const {
+        QByteArray b = rec(0x809, le(version, 2) + le(0x10, 2) + QByteArray(12, '\0'));
+        b += rec(0x809, le(version, 2) + le(0x20, 2) + QByteArray(12, '\0')) + rec(0x203, place(0, 0) + f64(99)) + rec(0x0a, {});   // a chart: its cells do not count
+        for (int r = 0; r < s.rows.size(); ++r)
+            for (int c = 0; c < s.rows[r].size(); ++c) {
+                const QVariant &v = s.rows[r][c];
+                if (!v.isValid()) continue;
+                if (v.typeId() == QMetaType::QString) {
+                    if (r == 0) {   // in the cell itself
+                        b += rec(0x204, place(r, c) + le(v.toString().size(), 2) + '\1' + wide(v.toString()));
+                    } else {
+                        if (!texts->contains(v.toString())) *texts << v.toString();
+                        b += rec(0xfd, place(r, c) + le(texts->indexOf(v.toString()), 4));
+                    }
+                    continue;
+                }
+                const double x = v.toDouble(), h = std::round(x * 100);
+                if (h / 100 == x && std::abs(h) < 1e8) {
+                    if (r % 2) b += rec(0x27e, place(r, c) + le(rk(h), 4));
+                    else b += rec(0xbd, le(r, 2) + le(c, 2) + le(15, 2) + le(rk(h), 4) + le(c, 2));
+                } else if (r % 3) {
+                    b += rec(0x203, place(r, c) + f64(x));
+                } else {
+                    b += rec(0x06, place(r, c) + f64(x) + QByteArray(8, '\0'));
+                }
+            }
+        return b + rec(0x0a, {});
+    }
+    QByteArray book() const {
+        QStringList texts{QStringLiteral("a text that is longer than one record of the table, with µ and Ω")};
+        QList<QByteArray> parts;
+        for (const Sheet &s : sheets) parts << sheetBytes(s, &texts);
+        const QByteArray head = rec(0x809, le(version, 2) + le(5, 2) + QByteArray(12, '\0')) + (filePass ? rec(0x2f, le(1, 2) + QByteArray(52, 'k')) : QByteArray());
+        const QByteArray tail = sst(texts) + rec(0x0a, {});
+        qsizetype at = head.size() + tail.size();
+        for (const Sheet &s : sheets) at += 4 + 8 + 2 * s.name.size();
+        QByteArray list;
+        for (int i = 0; i < sheets.size(); ++i) {
+            list += rec(0x85, le(at, 4) + le(0, 2) + le(sheets[i].name.size(), 1) + '\1' + wide(sheets[i].name));
+            at += parts[i].size();
+        }
+        return head + list + tail + parts.join();
+    }
+    static QByteArray entry(const QString &name, int type, quint32 child, quint32 start, quint32 size) {
+        QByteArray b = wide(name);
+        b += QByteArray(64 - b.size(), '\0') + le(2 * name.size() + 2, 2) + char(type) + '\1' + le(0xffffffff, 4) + le(0xffffffff, 4) + le(child, 4);
+        return b + QByteArray(36, '\0') + le(start, 4) + le(size, 4) + le(0, 4);
+    }
+    // sectors: directory, workbook, table; the workbook begins at sector 1
+    QByteArray bytes() const {
+        QByteArray w = book();
+        const qsizetype size = std::max<qsizetype>(w.size(), 4096);
+        w += QByteArray((size + 511) / 512 * 512 - w.size(), '\0');
+        const int n = int(w.size() / 512);
+        int fats = 1;
+        while (fats * 128 < 1 + n + fats) ++fats;
+        QByteArray fat = le(0xfffffffe, 4);
+        for (int i = 1; i <= n; ++i) fat += le(i == n ? 0xfffffffeu : quint32(i + 1), 4);
+        for (int i = 0; i < fats; ++i) fat += le(0xfffffffd, 4);
+        fat += QByteArray(fats * 512 - fat.size(), '\xff');
+        QByteArray h = QByteArray::fromHex("d0cf11e0a1b11ae1") + QByteArray(16, '\0') + le(62, 2) + le(3, 2) + le(0xfffe, 2) + le(9, 2) + le(6, 2) + QByteArray(10, '\0');
+        h += le(fats, 4) + le(0, 4) + le(0, 4) + le(4096, 4) + le(0xfffffffe, 4) + le(0, 4) + le(0xfffffffe, 4) + le(0, 4);
+        for (int i = 0; i < 109; ++i) h += le(i < fats ? quint32(1 + n + i) : 0xffffffffu, 4);
+        const QByteArray dir = entry(QStringLiteral("Root Entry"), 5, 1, 0xfffffffe, 0) + entry(stream, 2, 0xffffffff, 1, quint32(size)) + QByteArray(256, '\0');
+        return h + dir + w + fat;
+    }
+};
+
+// A ramp in N2, four points while the gas is switched, a hold in air; the merged table holds other weights, to tell them apart.
+XlsFile xlsTga() {
+    XlsFile f;
+    XlsFile::Sheet d{QStringLiteral("Details"), {{"Filename", "x"}, {"Operator", "secret person"}, {"Sample name", 7.0},
+        {"proceduresegments", "Balance Flow 10 mL/min; Blend Channel B (N2) at 0% with Channel A (N2); Ramp 20,00 °C/min to 600,0000 °C; Blend Channel B (Air) at 100% with Channel A (N2); Isothermal 5,0 min; Data Off "},
+        {"[File Parameters]"}, {"Run date", 46000.5}, {"Trios version", "5.1.1"}, {"[Procedure]"}, {"Sample Mass", "10,000 mg"}, {"[Configuration]"}, {"Instrument Type", "TGA test"}}};
+    auto table = [](const char *name, const char *title) {
+        return XlsFile::Sheet{QString::fromUtf8(name), {{QString::fromUtf8(title)}, {"Time", "Weight", "Weight", "Temperature", "Ramp Rate"}, {"min", "mg", "%", "°C", "°C/min"}}};
+    };
+    XlsFile::Sheet a = table("Ramp 20,00 °Cmin to 600,0000 °C", "Ramp 20,00 °C/min to 600,0000 °C"), g = table("ir) at 100% with Channel A (N2)", "Blend Channel B (Air) at 100% with Channel A (N2)"),
+                   h = table("Isothermal 5,0 min", "Isothermal 5,0 min"), m = table("Merged 1", "Merged 1");
+    for (int i = 0; i <= 2010; ++i) {
+        const double T = i <= 1710 ? 30 + i / 3.0 : 600.2, w = 9.8 * (1 - 0.7 * logistic(T, 430, 8)) - (i > 1715 ? 2 * (1 - std::exp(-(i - 1715) / 30.0)) : 0);
+        XlsFile::Sheet &s = i <= 1706 ? a : i <= 1710 ? g : h;
+        QVector<QVariant> row{i / 60.0, w, w / 10 * 100, T};
+        if (i <= 1710) row << 20.0;   // no rate during the hold
+        s.rows << row;
+        row[1] = 5.0;
+        m.rows << row;
+    }
+    f.sheets = {d, h, a, g, m};   // not in the order of time
+    return f;
+}
+
+void testTriosXls() {
+    Run r;
+    QString err;
+    auto refused = [&](const QByteArray &b, const char *word, const char *what) {
+        err.clear();
+        const bool ok = readTaTriosXls(b, "x", &r, &err);
+        check(!ok && err.contains(QLatin1String(word)) && err.count(u'\n') == 0 && r.size() == 0, what);
+        if (!ok && !err.contains(QLatin1String(word))) std::printf("  said: %s\n", qUtf8Printable(err));
+    };
+    auto notes = [&](const char *word) { return r.notes.join(u' ').contains(QLatin1String(word)); };
+    const XlsFile good = xlsTga();
+    const QByteArray b = good.bytes();
+    check(isXls(b) && !isTaTrios(b) && !isTaQSeries(b), "xls recognised");
+    check(!isXls(QByteArray()) && !isXls("Time,Temp\n1,2\n") && !isXls("\tTime\tTemp\n") && !isXls(triTga().bytes()) && !isXls(taSdt().bytes()), "others are not xls");
+    QTemporaryDir dir;
+    const QString path = dir.filePath("run.dat");
+    {
+        QFile f(path);
+        check(f.open(QIODevice::WriteOnly) && f.write(b) == b.size(), "write");
+    }
+    err.clear();
+    check(readText(path, &r, &err) && r.format.contains("Excel"), "xls export read, by content");
+    if (!err.isEmpty()) std::printf("  said: %s\n", qUtf8Printable(err));
+    check(r.size() == 2011 && r.hasMass() && !r.massPercent && !r.hasHeatFlow(), "xls points, the merged table not added", r.size());
+    if (r.size() == 2011) {
+        double worst = 0;
+        for (int i = 0; i < 2011; ++i) worst = std::max({worst, std::abs(r.time[i] - i), i <= 1710 ? std::abs(r.temp[i] - 30 - i / 3.0) : 0.0});
+        near(worst, 0, 1e-9, "xls numbers of all kinds");
+        near(r.mass[0], 9.8, 1e-9, "xls weight of the steps, not of the merged table");
+    }
+    near(r.sampleMass, 10, 1e-9, "xls sample mass");
+    check(r.sample == "7" && r.instrument == "TGA test" && r.measured == "2025-12-09 12:00:00" && r.method.contains("20,00 °C/min"), "xls parameters");
+    check(!(r.notes.join(' ') + r.sample + r.method + r.instrument).contains("secret"), "the operator is not read");
+    check(r.segments.size() == 2 && r.segments[0].type == SegmentType::Heating && r.segments[1].type == SegmentType::Isothermal && r.segments[1].begin == 1707, "xls segments", r.segments.size());
+    check(r.segments.size() == 2 && r.segments[0].atmosphere == Atmosphere::Inert && r.segments[1].atmosphere == Atmosphere::Air && r.purgeGas == "N2, then Air", "inert, then air");
+    check(r.notes.size() == 2 && notes("refers to 10.000 mg and is 0.980 times") && notes("switches the gas to Air"), "reference of the weight % and the change of gas said", r.notes.size());
+
+    const auto with = [&](const char *from, const char *to) {
+        XlsFile f = good;
+        for (auto &s : f.sheets)
+            for (auto &row : s.rows)
+                for (QVariant &v : row)
+                    if (v.typeId() == QMetaType::QString) v = v.toString().replace(QString::fromUtf8(from), QString::fromUtf8(to));
+        return f;
+    };
+    auto read = [&](const XlsFile &f) { return readTaTriosXls(f.bytes(), "x", &r, &err) && !r.segments.isEmpty(); };
+    check(read(with("(Air) at 100%", "(Air) at 50%")) && r.segments[0].atmosphere == Atmosphere::Inert && r.segments.last().atmosphere == Atmosphere::Unknown && r.purgeGas == "N2, then Air and N2", "a blend of two kinds: not stated");
+    check(read(with("(Air)", "(N2)")) && r.segments[0].atmosphere == Atmosphere::Inert && r.segments.last().atmosphere == Atmosphere::Inert && r.purgeGas == "N2", "the same gas throughout");
+    check(read(with("Data Off", "Repeat segment 3 for 2 times")) && r.segments[0].atmosphere == Atmosphere::Unknown && r.purgeGas.isEmpty() && notes("does not show clearly where"), "a loop: the place of the change is not known");
+    check(read(with("proceduresegments", "other")) && r.segments[0].atmosphere == Atmosphere::Unknown, "without the method the first gas is not known");
+    XlsFile f = good;
+    f.sheets = {good.sheets[0], good.sheets[4]};
+    check(read(f) && r.mass[0] == 5 && r.segments[0].atmosphere == Atmosphere::Unknown && notes("does not show clearly where"), "only the merged table");
+    f = good, f.sheets.removeAt(1);
+    check(read(f) && r.size() == 1711 && notes("the merged table 2011"), "a step is missing: said");
+    check(read(with("10,000 mg", "Not Available")) && std::abs(r.sampleMass - 9.8) < 1e-9 && notes("Sample mass not in the file"), "xls without a sample mass");
+    f = good, f.sheets[0].rows[5][1] = QStringLiteral("12/09/2025 12:00:00");
+    check(read(f) && r.measured == "12/09/2025 12:00:00", "a date as text is kept as it is");
+    check(read(with("10,000 mg", "0,01 g")) && std::abs(r.sampleMass - 10) < 1e-9, "sample mass in g");
+    f = good, f.sheets << XlsFile::Sheet{QStringLiteral("My plot"), {{"note"}, {"a", "b"}}};
+    check(read(f) && r.size() == 2011 && notes("My plot"), "a sheet of the user is left out");
+
+    refused(with("Trios version", "Version").bytes(), "not an export of TA Instruments TRIOS", "foreign workbook with a sheet Details");
+    f = XlsFile{}, f.sheets = {{QStringLiteral("Sheet1"), {{"Time", "Weight"}, {1.0, 2.0}}}};
+    refused(f.bytes(), "not an export of TA Instruments TRIOS", "foreign workbook");
+    refused(with("mg", "lb").bytes(), "unknown unit", "unknown unit");
+    refused(with("Ramp Rate", "Temperature").bytes(), "occurs twice", "two temperatures");
+    refused(with("10,000 mg", "2,000 mg").bytes(), "does not fit", "sample mass that does not fit");
+    f = good, f.sheets[2].rows[500][1] = QVariant();
+    refused(f.bytes(), "number is missing", "a gap in the weight");
+    f = good, f.sheets[2].rows[500][0] = 0.01;
+    refused(f.bytes(), "time goes back", "time goes back");
+    f = good, f.filePass = true;
+    refused(f.bytes(), "encrypted", "encrypted");
+    f = good, f.stream = QStringLiteral("EncryptedPackage");
+    refused(f.bytes(), "encrypted", "encrypted package");
+    f = good, f.stream = QStringLiteral("Book");
+    refused(f.bytes(), "older version", "Excel 5");
+    f = good, f.version = 0x0500;
+    refused(f.bytes(), "older version", "BIFF5");
+    refused(QByteArray::fromHex("0900040000001000") + QByteArray(100, '\0'), "older version", "Excel 2");
+    f = good, f.stream = QStringLiteral("WordDocument");
+    refused(f.bytes(), "not an Excel workbook", "another compound file");
+
+    // cut anywhere; the tables of sectors are at the end
+    for (qsizetype n = 8; n < b.size(); n += n < 2000 ? 7 : 4999) check(!readTaTriosXls(b.left(n), "x", &r, &err) && r.size() == 0, "any cut is refused", n);
+    refused(b.left(b.size() / 2), "incomplete", "cut in half");
+    // loops: the sector after the third is the second; then the directory
+    const qsizetype fat = 512 + 512 * qsizetype(qFromLittleEndian<quint32>(b.constData() + 76));
+    QByteArray d = b;
+    d.replace(fat + 4 * 3, 4, XlsFile::le(2, 4));
+    refused(d, "loop", "sector loop in the workbook");
+    d = b, d.replace(fat, 4, XlsFile::le(0, 4));
+    refused(d, "loop", "sector loop in the directory");
+    d = b, d.replace(512 + 128 + 68, 4, XlsFile::le(1, 4));
+    refused(d, "directory", "directory loop");
+    // a list of tables that never ends
+    d = b, d.replace(44, 4, XlsFile::le(200, 4)), d.replace(68, 4, XlsFile::le(3, 4));
+    check(!readTaTriosXls(d, "x", &r, &err), "wrong number of tables");
+    // any wrong byte: no crash, and nothing half read
+    quint32 seed = 1;
+    for (int i = 0; i < 400; ++i) {
+        d = b;
+        for (int k = 0; k < 3; ++k) {
+            seed = seed * 1664525 + 1013904223;
+            const qsizetype span = i % 2 ? qsizetype(6000) : b.size();
+            d[qsizetype(seed >> 4) % span] = char(seed >> 24);
+        }
+        const bool ok = readTaTriosXls(d, "x", &r, &err);
+        if (!ok && r.size() != 0) check(false, "damaged file left data", i);
+    }
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     testReaders();
@@ -1042,6 +1292,7 @@ int main(int argc, char **argv) {
     testReview2();
     testTa();
     testTrios();
+    testTriosXls();
     if (failures) {
         std::printf("%d failures\n", failures);
         return 1;

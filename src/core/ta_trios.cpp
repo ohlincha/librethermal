@@ -226,6 +226,17 @@ QStringList gasesNamed(const QStringList &method) {
 
 }  // namespace
 
+QStringList triosGases(const QString &step) {
+    static const QRegularExpression blend(QStringLiteral(R"(^\s*Blend\s+Channel\s+\w+\s*\(([^()]*)\)\s+at\s+([0-9]+(?:[.,][0-9]+)?)\s*%\s+with\s+Channel\s+\w+\s*\(([^()]*)\)\s*$)"),
+                                          QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = blend.match(step); m.hasMatch()) {
+        const double percent = number(m.captured(2));
+        if (percent == 0) return {m.captured(3).trimmed()};
+        if (percent == 100) return {m.captured(1).trimmed()};
+    }
+    return gasesNamed({step});
+}
+
 bool isTaTrios(const QByteArray &b) {
     if (b.size() < 3 * kHeadBytes) return false;
     auto tag = [&](qsizetype p) { return qFromLittleEndian<quint16>(b.constData() + p); };

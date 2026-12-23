@@ -72,3 +72,41 @@ file is read with a note. Ramps stated in K or °F are converted for these check
 The method names the gas of each channel ("Blend Channel B (N2) at 50% with Channel A (N2)"). The atmosphere is set only when all
 channels named have the same kind of gas (a mixture with a reactive gas, such as H2 in N2, is not taken as inert) and no step changes the gas in another way; otherwise it stays "not
 stated" and the user enters it. Comments are not used. The balance flow is not named with a gas and is not considered.
+
+# Excel exports of TRIOS (.xls)
+
+Worked out from **five files** of one TGA5500 (TRIOS 5.1.1), all with the same method. Reader: `src/core/ta_trios_xls.cpp`;
+the workbook itself (BIFF8 in an OLE compound file): `src/core/xls.cpp`. Only .xls: .xlsx is another container and is not read.
+
+| Sheet | Content |
+|---|---|
+| Details | name in column A, value in column B, under headings in brackets (`[File Parameters]`, `[Procedure]`, `[Configuration]` ...) |
+| one for each method step with data | row 1 the text of the step, row 2 names, row 3 units, then the numbers |
+| Merged 1 | the same points once more in one table, with the derivative of the weight, and a chart |
+
+Names and units seen: Time (min), Weight (mg), Weight (%), Temperature (°C), Ramp Rate (°C/min). The name of a sheet is cut
+to 31 characters; the step is taken from row 1. s, h, g, µg, K and °F are converted (not seen in a file).
+
+Used from Details: `Trios version` (its presence marks the export), `Sample name`, `Run date`, `Sample Mass`,
+`Instrument Type`, `proceduresegments` (the method). Operator, project, serial number, address and paths are not read.
+Excel stores a date as days and a sample name such as "12" as a number; both are turned back into text.
+
+**Which tables:** those of the steps, in the order of time. The merged table is used only when there are no others, never added; a
+different number of points is mentioned.
+
+**Which mass is 100 %:** the weight % in the files is the weight in mg divided by the stated sample mass (established in all five). The program
+takes the first weight, or the weight at the reference temperature. When these differ by more than 0.5 %, a note gives both and the factor.
+
+**Atmosphere:** the title of each table is looked up in the method, in order, and the last step before it (or itself) that names a gas counts.
+"Blend Channel B (Air) at 100% with Channel A (N2)" is air alone and at 0% nitrogen alone; in between both count, and
+gases of different kinds leave the atmosphere "not stated". A method with a repeat, a table that is not in the method, or only a merged table:
+the atmosphere is set only when the gas is the same throughout. The few points stored while the gas is switched are
+counted to the following step. For .tri files the percentages are not used yet: a method with such a change leaves the atmosphere "not stated".
+
+Inferred: that the percentage is the share of channel B (the experiment log in the files agrees: "primary gas 3, percent 0, secondary
+gas 2" at the change to air), and that the gas in the furnace is that of the method; it follows with a delay that is not known.
+The balance purge (N2 in the five files) goes on in air and is not considered.
+
+**Refused with the reason:** an encrypted workbook, one older than Excel 97, a damaged or incomplete one, a workbook that is not
+such an export, a table without time, temperature or weight in mg, an unknown unit, a name that occurs twice, a missing number, time that goes back, a first weight
+more than a factor 2 from the stated sample mass. DSC exports have not been seen; a heat flow next to a weight is left out, with a note.
