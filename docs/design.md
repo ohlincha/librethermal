@@ -4,7 +4,7 @@ Analysis only (no instrument control) of thermogravimetry (TGA/TG, with DTG) and
 calorimetry (DSC), binder burn-off (PVDF, CMC), carbon content, residual solvent and
 water, lithium salts, melting and shrinkage of polymer films. One program for every thermal instrument (lab rule: one
 program per kind of instrument), with one reader per vendor's files. C++17/Qt6 like the others; the analysis in
-`src/core`, without a window, so that other programs can link it.
+`src/core`, without a window, so that LibreMaterials can link it.
 
 ## Files
 - **First:** text/CSV exports (columns found by header words and units: time, temperature, mass mg or %,

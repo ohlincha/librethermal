@@ -1,5 +1,5 @@
 // Checks on runs and results: each finding is a plain verdict and what to do about it. The window and the report do not list
-// them: core/assess.h turns them into answers and marks. The run file uses the list, too.
+// them: core/assess.h turns them into answers and marks. The run file and LibreMaterials use the list.
 // Stop findings block a result: the program shows no number while one stands.
 // The thresholds are settings (TgaSettings, DscSettings) or stated here with the reason for each.
 #pragma once
