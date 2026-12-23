@@ -35,7 +35,11 @@ Atmosphere atmosphereFromName(const QString &s0) {
     static const QRegularExpression air(QStringLiteral(R"(\b(air|luft|oxygen|o2|synthetic air|synth\. air|oxidi[sz]ing)\b)"));
     static const QRegularExpression inert(
         QStringLiteral(R"(\b(inert|nitrogen|n2|argon|ar|helium|he|stickstoff|vacuum)\b)"));
+    // a gas that reacts otherwise: not inert, also when diluted with nitrogen ("5% H2 in N2")
+    static const QRegularExpression reactive(
+        QStringLiteral(R"(\b(h2|hydrogen|wasserstoff|forming gas|formiergas|co|co2|carbon (mon|di)oxide|ch4|methane|nh3|ammonia|h2o|steam)\b)"));
     if (air.match(s).hasMatch()) return Atmosphere::Air;
+    if (reactive.match(s).hasMatch()) return Atmosphere::Unknown;
     if (inert.match(s).hasMatch()) return Atmosphere::Inert;
     return Atmosphere::Unknown;
 }
@@ -311,8 +315,12 @@ bool readText(const QString &path, Run *run, QString *error) {
     bool ok;
     if (isTaQSeries(bytes)) {
         ok = readTaQSeries(bytes, name, run, error);
-        // no form feed: no data follow the header, but a text table may
-        if (!ok && !bytes.contains('\f')) ok = readTextData(bytes, name, run, nullptr);
+        // no binary data after the header: it may be a text table that only begins like such a file
+        const qsizetype feed = bytes.indexOf('\f');
+        if (!ok && (feed < 0 || bytes.indexOf('\0', feed) < 0)) {
+            ok = readTextData(bytes, name, run, nullptr);
+            if (ok && error) error->clear();
+        }
         if (!ok) *run = Run{};
     } else if (isTaTrios(bytes)) {
         ok = readTaTrios(bytes, name, run, error);
@@ -576,15 +584,13 @@ void detectSegments(Run *run, const QVector<int> &ids) {
         ranges = rr;
         type = tt;
     }
+    QVector<double> minutes(run->time);
+    for (double &t : minutes) t /= 60;
     for (int k = 0; k < ranges.size(); ++k) {
         Segment s;
         s.begin = ranges[k].first, s.end = ranges[k].second;
         s.tStart = run->temp[s.begin], s.tEnd = run->temp[s.end - 1];
-        if (run->hasTime()) {
-            QVector<double> tm(run->time);
-            for (double &t : tm) t /= 60;
-            s.rate = slope(tm, run->temp, s.begin, s.end);
-        }
+        if (run->hasTime()) s.rate = slope(minutes, run->temp, s.begin, s.end);
         if (k < type.size()) s.type = type[k];
         else {   // from the file's segments: by the overall change
             const double dT = s.tEnd - s.tStart, dur = run->hasTime() ? (run->time[s.end - 1] - run->time[s.begin]) / 60 : NAN;

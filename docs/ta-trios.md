@@ -58,12 +58,15 @@ Header texts used: `instrumenttype`, `samplename`, `rundate`, `proceduresegments
 Another version of any part, a length that does not fit, a file that is shorter or longer than its header says, a
 number of names that differs from the number of signals, signals of different length, time that goes back or does not
 begin at the start of the step, values that are not numbers, a ramp of up to 50 °C/min whose measured rate is more than 20 % off
-or that ends more than 100 °C beyond its target (the unit would not be °C), a first weight more than a factor 2 from the
+or that ends more than 100 °C beyond its target
+and its start, or 273 ± 20 °C above its target (the unit would not be °C), two signals named time, temperature or weight, a first weight more than a factor 2 from the
 stated sample mass, a file without weight. **DSC files are refused**: the unit and sign of their heat flow have not been
 seen. A heat flow next to a weight is left out, with a note.
+
+If no ramp ends within 20 °C of its target, the file is read with a note that the unit °C could not be checked.
 
 ## Atmosphere
 
 The method names the gas of each channel ("Blend Channel B (N2) at 50% with Channel A (N2)"). The atmosphere is set only when all
-channels named have the same kind of gas and no step changes the gas in another way; otherwise it stays "not
+channels named have the same kind of gas (a mixture with a reactive gas, such as H2 in N2, is not taken as inert) and no step changes the gas in another way; otherwise it stays "not
 stated" and the user enters it. Comments are not used. The balance flow is not named with a gas and is not considered.

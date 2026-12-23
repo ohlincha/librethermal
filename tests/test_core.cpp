@@ -797,11 +797,12 @@ void testTa() {
         refused("CLOSED\r\nVERSION 1.0\r\nRun 1\r\n", "not UTF-16", "8-bit header");
         QByteArray table = "CLOSED\nVERSION 2.0\nTime (min),Temperature (°C),Weight (mg)\n";
         for (int i = 0; i < 20; ++i) table += QByteArray::number(i) + "," + QByteArray::number(30 + 10 * i) + ",5.0\n";
+        table += "\f\n";   // printer output may end with a form feed
         QTemporaryDir d;
         QFile tf(d.filePath("table.csv"));
         check(tf.open(QIODevice::WriteOnly) && tf.write(table) > 0, "write table");
         tf.close();
-        check(readText(tf.fileName(), &r, &err) && r.size() == 20 && r.format == "text", "a table in text stays text");
+        check(readText(tf.fileName(), &r, &err) && err.isEmpty() && r.size() == 20 && r.format == "text", "a table in text stays text");
         QFile cut(d.filePath("cut.001"));
         check(cut.open(QIODevice::WriteOnly) && cut.write(b.left(head / 2)) > 0, "write cut file");
         cut.close();
@@ -833,7 +834,7 @@ struct TriFile {
         double start = 0;
         QVector<QVector<float>> arrays;
     };
-    int version = 14, stepVersion = 6;
+    int version = 14, stepVersion = 6, swapIdsInStep = -1;
     double sampleMass = 10e-6;   // kg
     QString signalNames = QStringLiteral("Time; Temperature; Weight; Sample Purge; Channel A Flow; Channel A Flow"),
             method = QStringLiteral("Balance Flow 10 mL/min; Blend Channel B (N2) at 50% with Channel A (N2); Mass Flow  100,00 mL/min; Ramp 20,00 °C/min to 600,0000 °C; Isothermal 5,0 min");
@@ -871,12 +872,13 @@ struct TriFile {
         for (const QString &s : {QStringLiteral("instrumenttype"), QStringLiteral("TGA test"), QStringLiteral("proceduresegments"), method, QStringLiteral("proceduresignals"), signalNames}) list += text(s);
         QByteArray stepBytes = le(steps.size(), 4);
         for (const S &s : steps) {
+            const bool swap = &s - steps.constData() == swapIdsInStep;
             QList<QByteArray> props{property("caab67d4c226fa4a8ce723e95909709d", 4, text(s.name)), property("00112233445566778899aabbccddeeff", 7, le(1, 4)),
                                     property("a460953bb92a0c4ea7a9260d925b0417", 2, f64(s.start))};
             if (sampleMass > 0) props << property("b96e4b2ca7fdaa4f802e465430223da1", 2, f64(sampleMass));
             QByteArray set = QByteArray(16, 's') + QByteArray(16, '\0') + le(s.arrays.size() + 2, 4);
             const quint32 n = quint32(s.arrays[0].size());
-            for (int i = 0; i < s.arrays.size(); ++i) set += signal(i + 1, s.arrays[i].isEmpty() ? nullptr : &s.arrays[i], quint32(s.arrays[i].size()), false);
+            for (int i = 0; i < s.arrays.size(); ++i) set += signal(swap && i < 2 ? 2 - i : i + 1, s.arrays[i].isEmpty() ? nullptr : &s.arrays[i], quint32(s.arrays[i].size()), false);
             set += signal(99, nullptr, n, true) + signal(98, s.arrays[2].isEmpty() ? nullptr : &s.arrays[2], quint32(s.arrays[2].size()), false, true) + info(0x2109) + "rest";
             stepBytes += chunk(0x2103, stepVersion, QByteArray(16, 'i') + QByteArray(16, '\0') + info(0x21f2) + properties(props) + info(0x21f3) + chunk(0x2104, 4, set) + QByteArray(6, '\0'));
         }
@@ -964,7 +966,15 @@ void testTrios() {
     f = good, f.signalNames.replace("Weight", "Heat Flow");
     refused(f.bytes(), "no weight", "DSC");
     f = good, f.signalNames = "Temperature; Time; Weight; a; b; c";
-    refused(f.bytes(), "unknown layout", "signals in another order");
+    refused(f.bytes(), "stated start", "names in another order");
+    f = good, f.swapIdsInStep = 1;
+    refused(f.bytes(), "step 2 are in another order", "signals of a later step in another order");
+    f = good, f.signalNames = "Time; Temperature; Weight; Weight; b; c";
+    refused(f.bytes(), "more than one signal", "two weights");
+    f = good, f.signalNames += QString(20000, u';');
+    refused(f.bytes(), "impossibly long", "long signal text");
+    f = good, f.method += QString(2000000, u';');
+    refused(f.bytes(), "impossibly long", "long method text");
     f = good, f.steps[0].arrays[0][100] = 1;
     refused(f.bytes(), "back in time", "time goes back");
     f = good, f.steps[0].arrays[2][100] = NAN;
@@ -978,6 +988,18 @@ void testTrios() {
     f = good;
     for (float &T : f.steps[0].arrays[1]) T += 273.15f;
     refused(f.bytes(), "beyond", "kelvin");
+    // the same as a cooling ramp from 600 to 30 °C
+    f = good, f.method = QStringLiteral("Ramp 20,00 °C/min to 30,0000 °C"), f.steps.resize(1), f.steps[0].name = f.method;
+    for (float &T : f.steps[0].arrays[1]) T = 630 - T;
+    check(readTaTrios(f.bytes(), "x", &r, &err) && r.segments[0].type == SegmentType::Cooling && r.notes.isEmpty(), "cooling ramp");
+    TriFile g = f;
+    for (float &T : g.steps[0].arrays[1]) T += 273.15f;
+    refused(g.bytes(), "beyond", "cooling ramp in kelvin");
+    for (float &T : f.steps[0].arrays[1]) T += 150;   // stopped early
+    check(readTaTrios(f.bytes(), "x", &r, &err) && r.notes.size() == 1 && r.notes[0].contains("could not be checked"), "no ramp reaches its end: unit not checked");
+    f = good, f.method.replace("(N2)", "(5% H2 in N2)");
+    check(readTaTrios(f.bytes(), "x", &r, &err) && r.segments[0].atmosphere == Atmosphere::Unknown && r.purgeGas == "5% H2 in N2", "hydrogen in nitrogen is not inert");
+    check(atmosphereFromName("N2") == Atmosphere::Inert && atmosphereFromName("20% O2 in N2") == Atmosphere::Air && atmosphereFromName("CO2") == Atmosphere::Unknown, "gas names");
     f = good, f.sampleMass = 10e-3;
     refused(f.bytes(), "sample mass", "weight against the sample mass");
     f = good, f.steps = {good.steps[2]};

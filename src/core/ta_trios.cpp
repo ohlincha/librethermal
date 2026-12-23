@@ -20,6 +20,8 @@ constexpr double kMinMass = 1e-3, kMaxMass = 1e5;   // mg: outside this the unit
 constexpr double kMassFactor = 2;         // first weight against the stated sample mass: refused beyond this,
 constexpr double kMassTolerance = 0.05;   // mentioned beyond this
 constexpr double kOvershoot = 100;        // °C above the end of a ramp
+constexpr double kReached = 20;           // °C: a ramp that ends this close to its target confirms the unit
+constexpr qsizetype kMaxSignalText = 10000, kMaxMethodText = 1000000;   // characters
 constexpr double kRateTolerance = 0.2;    // measured heating rate against the method's
 
 enum Tag : quint16 {
@@ -117,6 +119,7 @@ Array readSignal(Part s) {
     if (stored == 1) {
         s.chunk(TagEmpty, 1);
         if (s.u32() != a.count) throw Bad{QStringLiteral("a signal gives two numbers of points")};
+        if (a.count > quint64(s.left() / 4)) throw Bad{QStringLiteral("a signal has more points than fit into the file")};
         a.values = s.take(qsizetype(a.count) * 4);
     } else if (stored != 0) {
         throw Bad{QStringLiteral("a signal of an unknown kind")};
@@ -264,6 +267,8 @@ bool readTaTrios(const QByteArray &bytes, const QString &name, Run *run, QString
     }
 
     // the signals: the header names them in the order of the arrays
+    if (header.value(QStringLiteral("proceduresignals")).size() > kMaxSignalText || header.value(QStringLiteral("proceduresegments")).size() > kMaxMethodText)
+        return damaged(QStringLiteral("a header text is impossibly long"));
     QStringList names = header.value(QStringLiteral("proceduresignals")).split(u';', Qt::SkipEmptyParts);
     for (QString &s : names) s = s.trimmed().toLower();
     if (names.isEmpty()) return damaged(QStringLiteral("the header names no signals"));
@@ -273,10 +278,14 @@ bool readTaTrios(const QByteArray &bytes, const QString &name, Run *run, QString
     if (iTemp < 0) return fail(QStringLiteral("%1 has no temperature signal.").arg(name));
     if (iMass < 0) return fail(QStringLiteral("%1 has no weight signal; of the TRIOS files only those of a TGA can be read.").arg(name));
 
+    for (int i : {iTime, iTemp, iMass})   // other names do repeat
+        if (names.count(names[i]) > 1) return fail(QStringLiteral("%1 has more than one signal named \"%2\"; which one to use is not known.").arg(name, names[i]));
+
     static const QRegularExpression ramp(QStringLiteral(R"(^Ramp\s+([0-9]+(?:[.,][0-9]+)?)\s*°C/min\s+to\s+(-?[0-9]+(?:[.,][0-9]+)?)\s*°C$)"),
                                          QRegularExpression::CaseInsensitiveOption);
     QVector<int> ids;
     double previous = 0;
+    bool unitConfirmed = false;
     for (int k = 0; k < steps.size(); ++k) {
         const Step &s = steps[k];
         const QString which = QStringLiteral("method step %1").arg(k + 1);
@@ -311,12 +320,17 @@ bool readTaTrios(const QByteArray &bytes, const QString &name, Run *run, QString
                 return damaged(QStringLiteral("the temperature of %1 changes by %2 °C/min, not by the stated %3").arg(which).arg(rate, 0, 'g', 3).arg(stated, 0, 'g', 3));
         }
         if (const auto r = ramp.match(s.name); r.hasMatch()) {   // kelvin would end 273 degrees too high
-            const double target = number(r.captured(2));
-            if (T.at(t.count - 1) > std::max(target, T.at(0)) + kOvershoot) return damaged(QStringLiteral("the temperature of %1 goes far beyond the stated %2 °C").arg(which).arg(target));
+            const double target = number(r.captured(2)), over = T.at(t.count - 1) - target;
+            unitConfirmed = unitConfirmed || std::abs(over) <= kReached;
+            // a cooling ramp may be cut short above its target, but hardly by just the difference between the units
+            if (T.at(t.count - 1) > std::max(target, T.at(0)) + kOvershoot || std::abs(over - 273.15) <= kReached) return damaged(QStringLiteral("the temperature of %1 goes far beyond the stated %2 °C").arg(which).arg(target));
         }
         if (!(run->sampleMass > 0) && s.sampleMass > 0) run->sampleMass = s.sampleMass * kKgToMg;
     }
     if (run->size() < 5) return fail(QStringLiteral("%1 holds fewer than five measured points.").arg(name));
+
+    if (!unitConfirmed)
+        run->notes << QStringLiteral("The file does not name the temperature unit; °C is assumed. No ramp of the method ends at its stated temperature, so this could not be checked.");
 
     const double m0 = run->mass.first();
     if (!(m0 >= kMinMass)) return damaged(QStringLiteral("the first weight is %1 mg").arg(m0, 0, 'g', 3));
