@@ -751,7 +751,7 @@ void MainWindow::about() {
     QMessageBox::about(this, QStringLiteral("About LibreThermal"),
                        QStringLiteral("<h3>LibreThermal %1</h3><p>Thermogravimetry (TGA, DTG) and differential scanning calorimetry (DSC): "
                                       "analysis only, no instrument control.</p>"
-                                      "<p>Reads text exports and its own run files; reports mass-loss steps, DSC peaks, enthalpies and glass "
+                                      "<p>Reads text exports, TA Instruments Q series files and its own run files; reports mass-loss steps, DSC peaks, enthalpies and glass "
                                       "transitions, with a plain verdict and what to do.</p>"
                                       "<p>Tested with: synthetic and simulated runs, and two files of a TA Instruments SDT Q600.</p>"
                                       "<p>C. André Ohlin, Umeå University</p><p>MIT licence · github.com/ohlincha/librethermal</p>")

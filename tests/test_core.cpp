@@ -796,9 +796,30 @@ void testTa() {
         refused("CLOSED\r\nVERSION 1.0\r\nRun 1\r\n", "not UTF-16", "8-bit header");
         QByteArray table = "CLOSED\nVERSION 2.0\nTime (min),Temperature (°C),Weight (mg)\n";
         for (int i = 0; i < 20; ++i) table += QByteArray::number(i) + "," + QByteArray::number(30 + 10 * i) + ",5.0\n";
-        check(!isTaQSeries(table) && readTextData(table, "x", &r, &err), "a table in text stays text");
+        QTemporaryDir d;
+        QFile tf(d.filePath("table.csv"));
+        check(tf.open(QIODevice::WriteOnly) && tf.write(table) > 0, "write table");
+        tf.close();
+        check(readText(tf.fileName(), &r, &err) && r.size() == 20 && r.format == "text", "a table in text stays text");
+        QFile cut(d.filePath("cut.001"));
+        check(cut.open(QIODevice::WriteOnly) && cut.write(b.left(head / 2)) > 0, "write cut file");
+        cut.close();
+        err.clear();
+        check(!readText(cut.fileName(), &r, &err) && err.contains("ends inside the header") && r.size() == 0, "a cut header keeps its reason");
+        // an end row like the real one, inside the data of a file whose rows are as long as a step record
+        f = taTga(), f.rows.insert(900, QVector<float>{-100, 20, 0, 0, 0});
+        refused(f.bytes(), "before the list of method steps", "a full end row inside the data");
+        f = taTga(), f.header.replaceInStrings("OrgMethod 1: Select gas 1", "OrgMethod 1: Data storage Off"), f.header << "OrgMethod 3: Data storage On";
+        f.header.insert(f.header.indexOf("OrgMethod 1: Data storage Off") + 1, "OrgMethod 2: Select gas 1");
+        check(readTaQSeries(f.bytes(), "x", &r, &err) && r.purgeGas == "Nitrogen", "gas selected before the run starts replaces Controls");
+        TaFile big = taTga();
+        big.header[4] = "Size " + QString(400000, '9') + " a b";
+        check(readTaQSeries(big.bytes(), "x", &r, &err), "a very long header line");
         // the software's text export is not this format
         check(!isTaQSeries("CLOSED\nVersion\t2.0\nNsig\t3\nStartOfData\n0\t1\t2\n"), "text export is not binary");
+        TaFile exported = taTga();
+        exported.header << "StartOfData";
+        check(!isTaQSeries(exported.bytes()), "StartOfData in UTF-16");
         check(!isTaQSeries("Time,Temp\n1,2\n") && !isTaQSeries(QByteArray()) && !isTaQSeries(QByteArray("\xff\xfe", 2)), "others are not TA");
     }
 }

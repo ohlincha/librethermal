@@ -16,7 +16,7 @@ All numbers are little-endian.
 | Method steps | 20 bytes each to the end of the file: step number (1 byte), kind (1 byte), three float32 (or an integer) parameters, 2 bytes, end time (uint32, seconds since 1970) |
 
 The second value of the end row equals the length of a step record. The step records are not used by the reader;
-only their total length is checked. An end row with another second value is refused.
+only their total length, the first number (1) and the order of the end times are checked. An end row with another second value is refused.
 
 Header lines used: `Instrument`, `Sample`, `Size`, `Method`, `OrgMethod n: ...` (the method's steps), `Date`, `Time`,
 `Exotherm`, `Controls Gas n`, `Xcomment Gasn: name flow`, `Nsig`, `Sig1` ... The operator is not read.

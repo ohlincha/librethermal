@@ -66,19 +66,6 @@ Signal signalOf(const QString &text) {
     return s;
 }
 
-// a line of numbers only, two or more: a table in text, not a header
-bool isNumberRow(const QString &line) {
-    int numbers = 0;
-    bool in = false;
-    for (QChar c : line) {
-        const bool digit = c >= u'0' && c <= u'9';
-        if (!digit && !QStringLiteral("+-.,;\t eE\r").contains(c)) return false;
-        if (digit && !in) ++numbers, in = true;
-        else if (c == u'\t' || c == u' ' || c == u';' || c == u',') in = false;
-    }
-    return numbers >= 2;
-}
-
 // factor to mg; 0 when the unit is not a mass
 double toMg(const QString &unit) {
     return unit == QStringLiteral("mg") ? 1 : unit == QStringLiteral("ug") ? 1e-3 : unit == QStringLiteral("g") ? 1e3 : 0;
@@ -100,9 +87,9 @@ struct Header {
         for (const QString &line : lines) {
             const auto m = keyValue.match(line.trimmed());
             if (!m.hasMatch()) continue;
-            const QString key = m.captured(1).toLower(), value = m.captured(2).trimmed();
+            const QString key = m.captured(1).toLower(), value = m.captured(2).trimmed().left(kMaxShown);
             if (key == QStringLiteral("xcomment")) {
-                if (const auto g = gasLine.match(value); g.hasMatch()) gas.insert(g.captured(1).toInt(), g.captured(2).trimmed().left(kMaxShown));
+                if (const auto g = gasLine.match(value); g.hasMatch()) gas.insert(g.captured(1).toInt(), g.captured(2).trimmed());
             } else if (key == QStringLiteral("orgmethod")) {
                 const auto s = step.match(value);
                 method << (s.hasMatch() ? s.captured(1) : value);
@@ -127,21 +114,21 @@ struct Header {
                 if (!signalText.contains(k)) problem = QStringLiteral("does not name signal %1").arg(k);
     }
 
-    // the gases the method selects (else the one set at the start), in order of use
-    QVector<int> gasesUsed() const {   // a gas may come again
+    // the gases the method selects (else the one set at the start), in order of use (a gas may come again)
+    QVector<int> gasesUsed() const { 
         static const QRegularExpression select(QStringLiteral(R"(\bselect\s+gas\s*:?\s*(\d)\b)"), QRegularExpression::CaseInsensitiveOption);
         static const QRegularExpression start(QStringLiteral(R"(\bgas\s*:?\s*(\d)\b)"), QRegularExpression::CaseInsensitiveOption);
         QVector<int> used;
         if (const auto m = start.match(first.value(QStringLiteral("controls"))); m.hasMatch()) used << m.captured(1).toInt();
-        bool firstStep = true;
+        // steps that only prepare the run: a gas selected after them still replaces the one in Controls
+        static const QRegularExpression prepares(QStringLiteral(R"(^(data storage\s*:?\s*off|mass flow|sampling|select gas)\b)"), QRegularExpression::CaseInsensitiveOption);
+        bool started = false;
         for (const QString &s : method) {
-            const auto m = select.match(s);
-            if (m.hasMatch()) {
-                if (firstStep) used.clear();   // selected before anything else happens
-                const int g = m.captured(1).toInt();
-                if (used.isEmpty() || used.last() != g) used << g;
+            if (const auto m = select.match(s); m.hasMatch()) {
+                if (!started) used.clear();
+                used << m.captured(1).toInt();
             }
-            firstStep = false;
+            if (!prepares.match(s).hasMatch()) started = true;
         }
         return used;
     }
@@ -158,11 +145,7 @@ bool isTaQSeries(const QByteArray &bytes) {
     static const QRegularExpression start(QStringLiteral(R"(^[A-Z]+[ \t]*\r?\nVERSION[ \t]+\S)"), QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression text(QStringLiteral(R"(^StartOfData)"),
                                          QRegularExpression::CaseInsensitiveOption | QRegularExpression::MultilineOption);
-    if (!start.match(head).hasMatch() || text.match(head).hasMatch()) return false;
-    if (end >= 0) return true;
-    for (const QString &line : head.split(u'\n'))
-        if (isNumberRow(line)) return false;
-    return true;
+    return start.match(head).hasMatch() && !text.match(head).hasMatch();
 }
 
 bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QString *error) {
@@ -239,6 +222,7 @@ bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QStri
     const qsizetype rowBytes = qsizetype(cols) * 4, rowStart = dataStart + 1, rowCount = (bytes.size() - rowStart) / rowBytes;
     const double massScale = iMass >= 0 && sig[iMass].unit != QStringLiteral("%") ? toMg(sig[iMass].unit) : 1;
     const double hfScale = iHeat >= 0 ? heatScale(sig[iHeat].unit) : 1;
+    auto badRow = [&](qsizetype r, const QString &what) { return damaged(QStringLiteral("row %1").arg(r + 1) + what); };
     bool ended = false;
     qsizetype after = 0;
     int markers = 0;
@@ -253,23 +237,22 @@ bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QStri
             finite = finite && std::isfinite(v);
             if (c >= 2 && v != 0) restZero = false;
         }
-        const QString where = QStringLiteral("row %1").arg(r + 1);
-        if (!finite) return damaged(where + QStringLiteral(" holds a value that is not a number"));
+        if (!finite) return badRow(r, QStringLiteral(" holds a value that is not a number"));
         if (t < 0) {   // not a measured point: a marker (gas switched, storage off, end of the data)
-            if (t != std::floor(t) || !restZero) return damaged(where + QStringLiteral(" has a negative time"));
+            if (t != std::floor(t) || !restZero) return badRow(r, QStringLiteral(" has a negative time"));
             const double value = f32(p + 4);
             ended = t == kEndMarker;
-            if (ended && value != kStepRecordBytes) return damaged(where + QStringLiteral(" ends the data in an unknown way"));
-            if (t == kGasMarker && value >= 1 && value <= 9) gasesMarked << int(value);
+            if (ended && value != kStepRecordBytes) return badRow(r, QStringLiteral(" ends the data in an unknown way"));
+            if (t == kGasMarker && value >= 1 && value <= 9 && !gasesMarked.contains(int(value))) gasesMarked << int(value);
             after = rowStart + (r + 1) * rowBytes;
             if (!ended) ++markers;
             continue;
         }
-        if (t < previous) return damaged(where + QStringLiteral(" goes back in time"));
+        if (t < previous) return badRow(r, QStringLiteral(" goes back in time"));
         previous = t;
         const double raw = f32(p + 4 * iTemp);
         const double T = kelvin ? raw - 273.15 : fahrenheit ? (raw - 32) / 1.8 : raw;
-        if (T < -273.15 || T > 3000) return damaged(where + QStringLiteral(" has an impossible temperature"));
+        if (T < -273.15 || T > 3000) return badRow(r, QStringLiteral(" has an impossible temperature"));
         run->time << t * timeScale;
         run->temp << T;
         if (iMass >= 0) run->mass << f32(p + 4 * iMass) * massScale;
@@ -278,6 +261,14 @@ bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QStri
     if (!ended) return fail(QStringLiteral("%1 is incomplete: the end of the data is missing.").arg(name));
     if ((bytes.size() - after) % kStepRecordBytes != 0)
         return fail(QStringLiteral("%1 is incomplete or damaged: the list of method steps after the data has the wrong length.").arg(name));
+    // an end row inside the data would leave measured rows here: the steps start at 1 and end in order (0: no time)
+    quint32 lastTime = 0;
+    for (qsizetype p = after; p < bytes.size(); p += kStepRecordBytes) {
+        const quint32 time = qFromLittleEndian<quint32>(data + p + 16);
+        if ((p == after && quint8(data[p]) != 1) || (time != 0 && time < lastTime))
+            return damaged(QStringLiteral("the data end before the list of method steps begins"));
+        if (time != 0) lastTime = time;
+    }
     if (run->size() < 5) return fail(QStringLiteral("%1 holds fewer than five measured points.").arg(name));
 
     // what the header states

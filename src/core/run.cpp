@@ -307,7 +307,15 @@ bool readText(const QString &path, Run *run, QString *error) {
     }
     const QByteArray bytes = f.readAll();
     const QString name = QFileInfo(path).completeBaseName();
-    const bool ok = isTaQSeries(bytes) ? readTaQSeries(bytes, name, run, error) : readTextData(bytes, name, run, error);
+    bool ok;
+    if (isTaQSeries(bytes)) {
+        ok = readTaQSeries(bytes, name, run, error);
+        // no form feed: no data follow the header, but a text table may
+        if (!ok && !bytes.contains('\f')) ok = readTextData(bytes, name, run, nullptr);
+        if (!ok) *run = Run{};
+    } else {
+        ok = readTextData(bytes, name, run, error);
+    }
     if (ok) run->path = path;
     return ok;
 }
