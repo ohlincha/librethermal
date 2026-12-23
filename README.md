@@ -4,7 +4,10 @@
 instrument. It reads exported runs and reports mass-loss steps, DSC peaks, enthalpies and glass transitions, and
 says which numbers can be reported and what to do about the others.
 
-**Latest release: [0.1.1](https://github.com/ohlincha/librethermal/releases/latest)**. Tested on synthetic and simulated runs; the reader below (not in 0.1.1 yet) also on two files of a TA Instruments SDT Q600.
+**Latest release: [0.1.2](https://github.com/ohlincha/librethermal/releases/latest)** (2026-12-23): opens TA Instruments files (Q series `.001`; TRIOS `.tri` and
+`.xls` exports of a TGA); a mass loss in air after an inert ramp has its own row, so carbon and ash are told apart; warnings are
+shown at the number they concern, with two short answers per run. Tried on two SDT Q600 and six TGA 5500 files; other instruments
+and TRIOS versions may be refused with a reason.
 
 ![LibreThermal on its simulated TGA run](docs/screenshot.png)
 
