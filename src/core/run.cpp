@@ -531,7 +531,7 @@ void detectSegments(Run *run, const QVector<int> &ids) {
         double tol = 0.1;   // K/min
         if (timed && n > 1) {
             const double dt = (run->time.last() - run->time.first()) / (n - 1);
-            half = std::clamp(int(30 / std::max(dt, 1e-9)), 2, std::max(2, n / 20));
+            half = int(std::clamp(30 / std::max(dt, 1e-9), 2.0, double(std::clamp(n / 20, 2, 1000))));   // the limit keeps very dense data fast
         } else {
             QVector<double> d;
             for (int i = 1; i < n; ++i) d << std::abs(run->temp[i] - run->temp[i - 1]);

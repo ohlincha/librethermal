@@ -16,7 +16,7 @@ All numbers are little-endian.
 | Method steps | 20 bytes each to the end of the file: step number (1 byte), kind (1 byte), three float32 (or an integer) parameters, 2 bytes, end time (uint32, seconds since 1970) |
 
 The second value of the end row equals the length of a step record. The step records are not used by the reader;
-only their total length is checked.
+only their total length is checked. An end row with another second value is refused.
 
 Header lines used: `Instrument`, `Sample`, `Size`, `Method`, `OrgMethod n: ...` (the method's steps), `Date`, `Time`,
 `Exotherm`, `Controls Gas n`, `Xcomment Gasn: name flow`, `Nsig`, `Sig1` ... The operator is not read.
@@ -51,6 +51,6 @@ not numbers, impossible temperatures, unknown units of time or temperature.
 
 ## Atmosphere
 
-The purge gas comes from the gas number that the method selects (or `Controls`) and the name given for that number. It
-is never assumed. When the method changes between gases of different kinds the segments stay "not stated" and the user
+The purge gas comes from the gas numbers that the method selects (or `Controls`), and any -3 row, and the names given for those numbers. It
+is never assumed. When a run uses gases of different kinds the segments stay "not stated" and the user
 enters them.

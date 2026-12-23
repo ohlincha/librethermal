@@ -4,6 +4,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QtEndian>
+#include <algorithm>
 #include <cstring>
 
 namespace thermal {
@@ -14,6 +15,8 @@ constexpr qsizetype kMaxHeaderBytes = 1 << 20;
 constexpr int kMaxSignals = 64;
 constexpr int kStepRecordBytes = 20;     // one record per method step after the data
 constexpr double kEndMarker = -100;      // first column of the row that ends the data
+constexpr double kGasMarker = -3;        // first column of a row that says which gas was selected
+constexpr int kMaxShown = 200;           // characters of a header line that are kept
 constexpr double kSizeTolerance = 0.05;  // header size against the first weight, before it is mentioned
 
 float f32(const char *p) {
@@ -47,7 +50,7 @@ const QRegularExpression &lineEnd() {
 }
 
 struct Signal {
-    QString name, unit;   // lower case name; unit without spaces, "°c", "ml/min", "uv"
+    QString name, unit;   // lower case name; unit without spaces, "u" for micro, its case kept (mW is not MW)
     QString text;         // as in the file
 };
 
@@ -58,9 +61,22 @@ Signal signalOf(const QString &text) {
     if (const auto m = re.match(text); m.hasMatch()) s.name = m.captured(1), s.unit = m.captured(2);
     else s.name = text;
     s.name = s.name.simplified().toLower();
-    s.unit = s.unit.toLower().remove(u' ');
+    s.unit.remove(u' ');
     s.unit.replace(QChar(0x00b5), u'u').replace(QChar(0x03bc), u'u');
     return s;
+}
+
+// a line of numbers only, two or more: a table in text, not a header
+bool isNumberRow(const QString &line) {
+    int numbers = 0;
+    bool in = false;
+    for (QChar c : line) {
+        const bool digit = c >= u'0' && c <= u'9';
+        if (!digit && !QStringLiteral("+-.,;\t eE\r").contains(c)) return false;
+        if (digit && !in) ++numbers, in = true;
+        else if (c == u'\t' || c == u' ' || c == u';' || c == u',') in = false;
+    }
+    return numbers >= 2;
 }
 
 // factor to mg; 0 when the unit is not a mass
@@ -86,7 +102,7 @@ struct Header {
             if (!m.hasMatch()) continue;
             const QString key = m.captured(1).toLower(), value = m.captured(2).trimmed();
             if (key == QStringLiteral("xcomment")) {
-                if (const auto g = gasLine.match(value); g.hasMatch()) gas.insert(g.captured(1).toInt(), g.captured(2).trimmed());
+                if (const auto g = gasLine.match(value); g.hasMatch()) gas.insert(g.captured(1).toInt(), g.captured(2).trimmed().left(kMaxShown));
             } else if (key == QStringLiteral("orgmethod")) {
                 const auto s = step.match(value);
                 method << (s.hasMatch() ? s.captured(1) : value);
@@ -112,7 +128,7 @@ struct Header {
     }
 
     // the gases the method selects (else the one set at the start), in order of use
-    QVector<int> gasesUsed() const {
+    QVector<int> gasesUsed() const {   // a gas may come again
         static const QRegularExpression select(QStringLiteral(R"(\bselect\s+gas\s*:?\s*(\d)\b)"), QRegularExpression::CaseInsensitiveOption);
         static const QRegularExpression start(QStringLiteral(R"(\bgas\s*:?\s*(\d)\b)"), QRegularExpression::CaseInsensitiveOption);
         QVector<int> used;
@@ -142,7 +158,11 @@ bool isTaQSeries(const QByteArray &bytes) {
     static const QRegularExpression start(QStringLiteral(R"(^[A-Z]+[ \t]*\r?\nVERSION[ \t]+\S)"), QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression text(QStringLiteral(R"(^StartOfData)"),
                                          QRegularExpression::CaseInsensitiveOption | QRegularExpression::MultilineOption);
-    return start.match(head).hasMatch() && !text.match(head).hasMatch();
+    if (!start.match(head).hasMatch() || text.match(head).hasMatch()) return false;
+    if (end >= 0) return true;
+    for (const QString &line : head.split(u'\n'))
+        if (isNumberRow(line)) return false;
+    return true;
 }
 
 bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QString *error) {
@@ -162,7 +182,8 @@ bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QStri
     const QStringList lines = (wide ? utf16(bytes.constData() + 2, headBytes - 2) : QString::fromLatin1(bytes.constData(), headBytes)).split(lineEnd());
 
     const QString version = lines[1].trimmed().mid(7).trimmed();
-    if (!wide || version != QStringLiteral("2.0"))
+    if (!wide) return fail(QStringLiteral("%1 is a TA Instruments data file of a kind that cannot be read (its header is not UTF-16).").arg(name));
+    if (version != QStringLiteral("2.0"))
         return fail(QStringLiteral("%1 is a TA Instruments data file of a version that cannot be read (%2; only 2.0 is known).").arg(name, version.left(20)));
     if (lines[0].trimmed() != QStringLiteral("CLOSED"))
         return fail(QStringLiteral("%1 was not closed by the instrument software (its state is \"%2\"), so the run may be incomplete.").arg(name, lines[0].trimmed().left(20)));
@@ -185,7 +206,7 @@ bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QStri
     const int iTemp = column({"sample temperature", "temperature"});
     int iMass = -1, iHeat = -1;
     auto heatScale = [](const QString &u) {
-        return u == QStringLiteral("mw") || u == QStringLiteral("w/g") ? 1.0 : u == QStringLiteral("w") ? 1e3 : u == QStringLiteral("uw") ? 1e-3 : 0.0;
+        return u == QStringLiteral("mW") || u == QStringLiteral("W/g") ? 1.0 : u == QStringLiteral("W") ? 1e3 : u == QStringLiteral("uW") ? 1e-3 : 0.0;
     };
     QStringList unknownUnits;
     for (int c = 0; c < cols; ++c) {
@@ -203,7 +224,7 @@ bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QStri
     if (timeScale == 0) return fail(QStringLiteral("The unit of \"%1\" in %2 is not known.").arg(sig[0].text.left(40), name));
     if (iTemp < 0) return fail(QStringLiteral("%1 has no temperature signal.").arg(name));
     const QString Tu = sig[iTemp].unit;
-    const bool celsius = Tu == QStringLiteral("°c"), kelvin = Tu == QStringLiteral("k") || Tu == QStringLiteral("°k"), fahrenheit = Tu == QStringLiteral("°f");
+    const bool celsius = Tu == QStringLiteral("°C"), kelvin = Tu == QStringLiteral("K") || Tu == QStringLiteral("°K"), fahrenheit = Tu == QStringLiteral("°F");
     if (!celsius && !kelvin && !fahrenheit) return fail(QStringLiteral("The unit of \"%1\" in %2 is not known.").arg(sig[iTemp].text.left(40), name));
     if (iMass < 0 && iHeat < 0)
         return fail(unknownUnits.isEmpty() ? QStringLiteral("%1 has no weight and no heat flow signal.").arg(name)
@@ -221,6 +242,7 @@ bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QStri
     bool ended = false;
     qsizetype after = 0;
     int markers = 0;
+    QVector<int> gasesMarked;
     double previous = 0;
     for (qsizetype r = 0; r < rowCount && !ended; ++r) {
         const char *p = data + rowStart + r * rowBytes;
@@ -235,7 +257,10 @@ bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QStri
         if (!finite) return damaged(where + QStringLiteral(" holds a value that is not a number"));
         if (t < 0) {   // not a measured point: a marker (gas switched, storage off, end of the data)
             if (t != std::floor(t) || !restZero) return damaged(where + QStringLiteral(" has a negative time"));
+            const double value = f32(p + 4);
             ended = t == kEndMarker;
+            if (ended && value != kStepRecordBytes) return damaged(where + QStringLiteral(" ends the data in an unknown way"));
+            if (t == kGasMarker && value >= 1 && value <= 9) gasesMarked << int(value);
             after = rowStart + (r + 1) * rowBytes;
             if (!ended) ++markers;
             continue;
@@ -259,7 +284,7 @@ bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QStri
     run->name = name;
     run->format = QStringLiteral("TA Instruments Q series");
     run->massPercent = iMass >= 0 && sig[iMass].unit == QStringLiteral("%");
-    run->heatFlowPerGram = iHeat >= 0 && sig[iHeat].unit == QStringLiteral("w/g");
+    run->heatFlowPerGram = iHeat >= 0 && sig[iHeat].unit == QStringLiteral("W/g");
     run->sample = h.first.value(QStringLiteral("sample"));
     run->instrument = h.first.value(QStringLiteral("instrument"));
     run->method = h.method.isEmpty() ? h.first.value(QStringLiteral("method")) : h.method.join(QStringLiteral("; "));
@@ -293,13 +318,16 @@ bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QStri
     // the purge gas, only as the header names it, and the atmosphere only when it is the same for the whole run
     QStringList gases;
     QSet<Atmosphere> kinds;
-    for (const int g : h.gasesUsed()) {
+    QVector<int> used;   // each gas once
+    for (const int g : h.gasesUsed() + gasesMarked)   // a gas selected only in the data counts too
+        if (!used.contains(g)) used << g;
+    for (const int g : used) {
         const QString text = h.gas.value(g);
         gases << (text.isEmpty() ? QStringLiteral("gas %1 (not named)").arg(g) : text);
         kinds.insert(atmosphereFromName(text));
     }
-    run->purgeGas = gases.join(QStringLiteral(", then "));
-    if (kinds.size() > 1) run->notes << QStringLiteral("The method changes the purge gas (%1); enter the atmosphere of each segment.").arg(run->purgeGas);
+    run->purgeGas = gases.join(QStringLiteral(" and "));
+    if (kinds.size() > 1) run->notes << QStringLiteral("The run uses more than one purge gas (%1); enter the atmosphere of each segment.").arg(run->purgeGas);
     detectSegments(run);
     if (kinds.size() == 1)
         for (Segment &s : run->segments) s.atmosphere = *kinds.begin();

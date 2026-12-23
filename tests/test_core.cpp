@@ -637,7 +637,7 @@ struct TaFile {
 TaFile taSdt() {
     TaFile f;
     f.header = QStringList{QStringLiteral("Instrument SDT Q600 V0.0 Build 0"), QStringLiteral("Operator nobody"), QStringLiteral("Sample test sample"),
-                           QStringLiteral("Size 10.000 mg"), QStringLiteral("Method Ramp"), QStringLiteral("Xcomment Gas1: Nitrogen 100.0 ml/min"),
+                           QStringLiteral("Size 10.100 mg"), QStringLiteral("Method Ramp"), QStringLiteral("Xcomment Gas1: Nitrogen 100.0 ml/min"),
                            QStringLiteral("Xcomment Gas2: Air 0.0 ml/min"), QStringLiteral("Exotherm Up"), QStringLiteral("Controls Gas 1  Event OFF  Sampling 1.0 sec/pt"),
                            QStringLiteral("Date 2000-01-02"), QStringLiteral("Time 03:04:05"), QStringLiteral("OrgMethod 1: Select gas 1"),
                            QStringLiteral("OrgMethod 2: Ramp 10.00 °C/min to 600.00 °C")};
@@ -690,7 +690,8 @@ void testTa() {
         near(r.temp.last(), 600, 1e-3, "TA temperature");
         near(r.mass.last(), 6, 1e-3, "TA weight");
         near(r.heatFlow.first(), 5, 1e-6, "TA heat flow, not a temperature difference");
-        near(r.sampleMass, 10, 1e-9, "TA size");
+        near(r.sampleMass, 10.1, 1e-9, "TA size, not the first weight");
+        check(!r.notes.join(' ').contains("sample mass of"), "a small difference is not mentioned");
         check(!r.massPercent && !r.heatFlowPerGram && !r.heatFlowArbitrary && r.exoUp == Stated::Yes, "TA units and sign");
         check(r.sample == "test sample" && r.instrument.startsWith("SDT Q600") && r.measured == "2000-01-02 03:04:05" && r.purgeGas.startsWith("Nitrogen"), "TA header");
         check(r.method.contains("Ramp 10.00 °C/min"), "TA method");
@@ -718,17 +719,22 @@ void testTa() {
     {   // purge gas: changed in the run, not named, not given at all
         TaFile f = taTga();
         f.header << "OrgMethod 3: Select gas 2";
-        check(readTaQSeries(f.bytes(), "x", &r, &err) && r.segments[0].atmosphere == Atmosphere::Unknown && r.purgeGas == "Nitrogen, then Air", "gas change: not assumed");
+        check(readTaQSeries(f.bytes(), "x", &r, &err) && r.segments[0].atmosphere == Atmosphere::Unknown && r.purgeGas == "Nitrogen and Air", "gas change: not assumed");
+        f = taTga();
+        f.header.removeAll(QStringLiteral("OrgMethod 1: Select gas 1"));
+        f.header.replaceInStrings("Controls Gas 2", "Controls Gas 1");
+        f.rows.insert(900, QVector<float>{-3, 2, 0, 0, 0});
+        check(readTaQSeries(f.bytes(), "x", &r, &err) && r.segments[0].atmosphere == Atmosphere::Unknown && r.notes.join(' ').contains("Nitrogen and Air"), "gas change only in the data");
         f = taTga();
         f.header.removeAll(QStringLiteral("Xcomment Gas1: Nitrogen"));
         check(readTaQSeries(f.bytes(), "x", &r, &err) && r.segments[0].atmosphere == Atmosphere::Unknown, "gas without a name");
         f.header = QStringList{"Sample x", "Comment nitrogen"};
-        check(readTaQSeries(f.bytes(), "x", &r, &err) && r.segments[0].atmosphere == Atmosphere::Unknown && r.purgeGas.isEmpty(), "no gas in the header");
+        check(readTaQSeries(f.bytes(), "x", &r, &err) && r.segments[0].atmosphere == Atmosphere::Unknown && r.purgeGas == "gas 1 (not named)", "no gas in the header, the comment is not used");
         near(r.sampleMass, 20, 1e-3, "no size: first weight");
     }
     {   // other units and order of the columns
         TaFile f;
-        f.header = QStringList{"Size 10000 µg", "Exotherm Down"};
+        f.header = QStringList{"Size 11000 µg", "Exotherm Down"};
         f.sigs = QStringList{"Time (s)", "Heat Flow (µW)", "Weight (µg)", "Temperature (°F)"};
         for (int i = 0; i < 100; ++i) f.rows << QVector<float>{float(i), 2000, 10000, float(212 + i)};
         // the end row's second column is this file's heat flow; the reader looks at the first column and the zeros
@@ -738,9 +744,15 @@ void testTa() {
             near(r.heatFlow.first(), 2, 1e-6, "µW");
             near(r.mass.first(), 10, 1e-6, "µg");
             near(r.temp.first(), 100, 1e-6, "°F");
-            near(r.sampleMass, 10, 1e-6, "size in µg");
+            near(r.sampleMass, 11, 1e-6, "size in µg");
+            check(r.notes.join(' ').contains("sample mass of 11.000 mg, the first weight is 10.000 mg"), "10 % difference mentioned");
         }
         check(r.exoUp == Stated::Unknown, "Exotherm Down not trusted");
+        TaFile g = f;
+        g.sigs[1] = "Heat Flow (MW)";
+        check(readTaQSeries(g.bytes(), "x", &r, &err) && !r.hasHeatFlow() && r.notes.join(' ').contains("Heat Flow (MW)"), "MW is not mW");
+        g.sigs[2] = "Weight (Mg)";
+        refused(g.bytes(), "not known", "Mg is not mg");
         f.sigs[3] = "Temperature (furlong)";
         refused(f.bytes(), "furlong", "unknown temperature unit");
         f.sigs[3] = "Temperature (°C)", f.sigs[2] = "Weight (stone)", f.sigs[1] = "Pressure (kPa)";
@@ -779,7 +791,12 @@ void testTa() {
         refused(f.bytes(), "negative time", "a measured row is no marker");
         f = good, f.rows[100][1] = 1e20f;
         refused(f.bytes(), "impossible temperature", "temperature");
-        refused("CLOSED\r\nVERSION 1.0\r\nRun 1\r\n", "version", "8-bit version");
+        f = taTga(), f.rows.insert(900, QVector<float>{-100, 630, 0, 0, 0});
+        refused(f.bytes(), "unknown way", "an end row inside the data");
+        refused("CLOSED\r\nVERSION 1.0\r\nRun 1\r\n", "not UTF-16", "8-bit header");
+        QByteArray table = "CLOSED\nVERSION 2.0\nTime (min),Temperature (°C),Weight (mg)\n";
+        for (int i = 0; i < 20; ++i) table += QByteArray::number(i) + "," + QByteArray::number(30 + 10 * i) + ",5.0\n";
+        check(!isTaQSeries(table) && readTextData(table, "x", &r, &err), "a table in text stays text");
         // the software's text export is not this format
         check(!isTaQSeries("CLOSED\nVersion\t2.0\nNsig\t3\nStartOfData\n0\t1\t2\n"), "text export is not binary");
         check(!isTaQSeries("Time,Temp\n1,2\n") && !isTaQSeries(QByteArray()) && !isTaQSeries(QByteArray("\xff\xfe", 2)), "others are not TA");
