@@ -284,6 +284,24 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
     const int driftEnd = r.steps.isEmpty() ? b - 1 : r.steps.first().from;
     r.driftPct = r.massPct[driftEnd] - r.massPct[a];
     r.driftFromT = run.temp[a], r.driftToT = run.temp[driftEnd];
+    // holds after the ramp: the net change; a change within the scatter of single points is not a loss
+    for (int k = seg + 1; k < run.segments.size(); ++k) {
+        const Segment &g = run.segments[k];
+        if (g.type != SegmentType::Isothermal || g.end - g.begin < 5) continue;
+        QVector<double> diff;
+        for (int i = g.begin + 1; i < g.end; ++i) diff << r.massPct[i] - r.massPct[i - 1];
+        // where segments are found from the heating rate, the ramp keeps up to half a minute of the hold: go back
+        // to where the temperature of the hold was reached (within 0.5 K)
+        const double T = median(slice(run.temp, g.begin, g.end));
+        const Segment &before = run.segments[k - 1];
+        const double dir = before.type == SegmentType::Heating ? 1 : before.type == SegmentType::Cooling ? -1 : 0;
+        int first = g.begin;
+        while (dir != 0 && first > before.begin && dir * (run.temp[first - 1] - T) > -0.5) --first;
+        const double loss = r.massPct[first] - r.massPct[g.end - 1];
+        if (!(loss >= st.minStepPct) || loss < 3 * robustSigma(diff)) continue;
+        r.holds << HoldLoss{k, T, loss, first < g.begin ? r.massPct[first] - r.massPct[g.begin - 1] : 0, r.massPct[g.end - 1], g.atmosphere,
+                            g.atmosphere == Atmosphere::Air && run.segments[k - 1].atmosphere == Atmosphere::Inert};
+    }
     r.ok = true;
     return r;
 }

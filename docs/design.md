@@ -19,6 +19,7 @@ program per kind of instrument), with one reader per vendor's files. C++17/Qt6 l
   construction), peak temperature, mass loss %, residue at the end.
 - Atmosphere per segment (inert / air) from the file or entered: a step's meaning depends on it (carbon burns
   only in air).
+- A hold after the ramp with a mass loss has its own row (carbon burnt in air after an inert ramp).
 - Assignment helpers for battery materials: known steps with their temperature windows (each from a verified
   literature source before it ships), shown as suggestions, never as facts.
 - Compare runs (overlay, aligned on temperature); a method is a saved set of step windows.

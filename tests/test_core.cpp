@@ -1281,6 +1281,81 @@ void testTriosXls() {
     }
 }
 
+// a ramp of 10 K/min from 30 to 700 °C (a loss of 80 % near 350 °C), then a hold of 10 min; mass in mg, 5 mg at the start
+Run rampThenHold(Atmosphere inRamp, Atmosphere inHold, double lossInHoldPct, double noiseMg = 0.0005) {
+    Run r;
+    r.sampleMass = 5, r.blankCorrected = Stated::Yes;
+    std::mt19937 rng(3);
+    const Normal noise{0, noiseMg};
+    for (int t = 0; t < 4020 + 600; t += 2) {
+        const double T = std::min(700.0, 30 + t / 6.0), burn = t < 4020 ? 0 : 1 - std::exp(-(t - 4020) / 60.0);
+        r.time << t, r.temp << T;
+        r.mass << 5 * (1 - 0.8 * logistic(T, 350, 8) - lossInHoldPct / 100 * burn) + noise(rng);
+    }
+    detectSegments(&r);
+    if (r.segments.size() == 2) r.segments[0].atmosphere = inRamp, r.segments[1].atmosphere = inHold;
+    return r;
+}
+
+void testHoldLoss() {
+    const auto A = Atmosphere::Air, N = Atmosphere::Inert;
+    Settings s;
+    const Run r = rampThenHold(N, A, 12);
+    const Analysis a = analyse(r, &s);
+    check(r.segments.size() == 2 && a.tga.ok && a.tga.steps.size() == 1, "ramp and hold", r.segments.size(), a.tga.steps.size());
+    check(a.tga.holds.size() == 1, "loss in air: one row", a.tga.holds.size());
+    if (a.tga.holds.size() == 1) {
+        const HoldLoss &h = a.tga.holds[0];
+        near(h.lossPct, 12, 0.6, "loss in air, from its beginning");
+        near(h.residuePct, 8, 0.1, "residue after air");
+        near(a.tga.residuePct + h.earlyPct - h.lossPct, h.residuePct, 0.1, "the rows add up");
+        check(h.earlyPct > 1 && hasFinding(a.findings, Finding::Note, "last points of the ramp"), "the part counted to the ramp is said", h.earlyPct);
+        near(h.temp, 700, 0.1, "temperature of the hold");
+        check(h.gasToAir && h.segment == 1 && h.atmosphere == A, "gas changed at the hold");
+    }
+    check(hasFinding(a.findings, Finding::Note, "mostly carbon") && !hasFinding(a.findings, Finding::Warning, "carbon"), "carbon note");
+    const QString report = reportText(r, s, a);
+    check(report.contains(QStringLiteral("Hold at 700 °C: onset –, DTG peak –, endset –, mass loss 1")), "hold in the report");
+    const QByteArray json = runToJson(r, s, a);
+    check(json.contains("\"holds\"") && json.contains("\"changedFromInertToAir\": true"), "hold in the run file");
+    Run back;
+    Settings s2;
+    QString err;
+    check(runFromJson(json, &back, &s2, &err), "run file with a hold read");
+    const Analysis b = analyse(back, &s2);
+    check(b.tga.holds.size() == 1 && a.tga.holds.size() == 1 && std::abs(b.tga.holds[0].lossPct - a.tga.holds[0].lossPct) < 1e-9, "the same row again");
+
+    // the ramp's results do not depend on the hold
+    const Analysis none = analyse(rampThenHold(N, A, 0), &s);
+    check(none.tga.holds.isEmpty() && !hasFinding(none.findings, Finding::Note, "change to air"), "no loss: no row, no note");
+    check(none.tga.steps.size() == 1 && a.tga.steps.size() == 1 && none.tga.steps[0].lossPct == a.tga.steps[0].lossPct && none.tga.steps[0].onset == a.tga.steps[0].onset, "steps unchanged");
+    const Analysis gain = analyse(rampThenHold(N, A, -5), &s);
+    check(gain.tga.ok && gain.tga.holds.isEmpty(), "mass gain in air: no row");
+    const Analysis inert = analyse(rampThenHold(N, N, 3), &s);
+    check(inert.tga.holds.size() == 1 && !inert.tga.holds[0].gasToAir && !hasFinding(inert.findings, Finding::Note, "carbon"), "hold in nitrogen: a row, no note");
+    const Analysis air = analyse(rampThenHold(A, A, 3), &s);
+    check(air.tga.holds.size() == 1 && !hasFinding(air.findings, Finding::Note, "carbon"), "air throughout: a row, no note");
+    s.tga.minStepPct = 5;
+    check(analyse(rampThenHold(N, A, 3), &s).tga.holds.isEmpty(), "below the smallest step: no row");
+    s.tga.minStepPct = 0.2;
+    const Analysis small = analyse(rampThenHold(N, A, 0.35, 0.0001), &s);   // 0.0175 mg
+    check(small.tga.holds.size() == 1 && hasFinding(small.findings, Finding::Note, "too small") && !hasFinding(small.findings, Finding::Note, "mostly carbon"), "small loss is not read as carbon");
+    check(analyse(rampThenHold(N, A, 0, 0.02), &s).tga.holds.isEmpty(), "scatter is not a loss");
+    s = Settings{};
+
+    // the gas is changed while the ramp goes on (two heating segments): no hold, no such row
+    Run two = rampThenHold(N, A, 0);
+    two.segments.clear();
+    for (int i = 0; i < two.size(); ++i) two.temp[i] = 30 + two.time[i] / 6, two.mass[i] = 5 * (1 - 0.8 * logistic(two.temp[i], 350, 8) - 0.1 * logistic(two.temp[i], 720, 5));
+    QVector<int> ids;
+    for (double T : two.temp) ids << (T < 690);
+    detectSegments(&two, ids);
+    check(two.segments.size() == 2 && two.segments[1].type == SegmentType::Heating, "two heating segments", two.segments.size());
+    if (two.segments.size() == 2) two.segments[0].atmosphere = N, two.segments[1].atmosphere = A;
+    const Analysis t = analyse(two, &s);
+    check(t.tga.ok && t.tga.steps.size() == 1 && t.tga.holds.isEmpty() && !hasFinding(t.findings, Finding::Note, "carbon"), "gas changed in the ramp: no hold row");
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     testReaders();
@@ -1293,6 +1368,7 @@ int main(int argc, char **argv) {
     testTa();
     testTrios();
     testTriosXls();
+    testHoldLoss();
     if (failures) {
         std::printf("%d failures\n", failures);
         return 1;

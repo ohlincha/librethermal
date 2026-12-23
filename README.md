@@ -25,7 +25,7 @@ The screenshot shows the simulator's TGA of an LFP cathode coating in air (illus
 
 - **TGA:** mass in % of the first point or of the mass at a chosen temperature; DTG by Savitzky–Golay (window
   shown); steps from DTG peaks with tangent onset and endset, DTG peak temperature, mass loss and residue; the
-  atmosphere of each segment.
+  mass loss of a later hold, e.g. carbon burnt in air; the atmosphere of each segment.
 - **DSC:** peaks found per heating and cooling segment, a linear or sigmoidal baseline, onset, peak, endset and
   enthalpy (J/g); glass transitions (onset, midpoint, endset, ΔCp) in a chosen window.
 - **Checks** (Note / Warning / Not reportable): sample mass small, heating rate not constant, blank (buoyancy)

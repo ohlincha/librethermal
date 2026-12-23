@@ -60,6 +60,9 @@ QString reportText(const Run &run, const Settings &s, const Analysis &a) {
                   << " % (" << atmosphereName(st.atmosphere) << ")\n";
             }
             t << "Residue at " << num(run.temp[run.segments[r.segment].end - 1], 0) << " °C: " << num(r.residuePct, 2) << " %\n";
+            for (const HoldLoss &h : r.holds)
+                t << "Hold at " << num(h.temp, 0) << " °C: onset –, DTG peak –, endset –, mass loss " << num(h.lossPct, 2) << " %, residue "
+                  << num(h.residuePct, 2) << " % (" << atmosphereName(h.atmosphere) << ")\n";
         }
     }
     if (run.hasHeatFlow() && !blocked) {

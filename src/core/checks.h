@@ -23,11 +23,19 @@ QString levelName(Finding::Level l);
 constexpr double kRateTolerance = 0.10;
 // a step whose DTG peak is less than this many times the DTG noise (one standard deviation) may be noise
 constexpr double kMinPeakToNoise = 10;
+// a loss after a change from inert gas to air is read as carbon only above this. The buoyancy of a 0.1 cm³ crucible
+// changes by about 1 µg from N2 to air at 700 °C; the change of gas flow can shift the reading by several µg more.
+constexpr double kGasChangeMg = 0.02;
+constexpr double kGasChangePct = 1;      // used when the mass in mg is not known (0.02 mg of a 2 mg sample)
+// a loss at the start of a hold that also lies in the ramp's last points is mentioned above this
+constexpr double kEarlyLossPct = 0.1;
+// below this, organic matter may be left after the inert ramp, not only carbon
+constexpr double kOrganicsGoneC = 500;
 
 // The run itself: sample mass, temperature programme, atmosphere stated.
 Findings checkRun(const Run &run, double minSampleMg);
 
-// A TGA result: blank/buoyancy correction stated, drift before the first step, overlapping steps, DTG noise.
+// A TGA result: blank/buoyancy correction stated, drift before the first step, overlapping steps, DTG noise, what a loss in air after an inert ramp means.
 Findings checkTga(const Run &run, const TgaResult &r, const TgaSettings &s);
 
 // DSC peaks and glass transitions: sign convention stated, enthalpy computable.

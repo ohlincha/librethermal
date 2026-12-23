@@ -116,6 +116,25 @@ Findings checkTga(const Run &run, const TgaResult &r, const TgaSettings &s) {
                             .arg(k + 1).arg(deg(st.peakT)).arg(st.peakToNoise, 0, 'f', 1),
                         QStringLiteral("Use a wider DTG window, more sample, or repeat the run."));
     }
+    const QString reference = s.refAtTemperature ? QStringLiteral("the mass at %1").arg(deg(s.refTemp)) : QStringLiteral("the initial mass");
+    const double refMg = run.massPercent ? run.sampleMass * r.refMass / 100 : r.refMass;
+    for (const HoldLoss &h : r.holds) {
+        if (std::abs(h.earlyPct) >= kEarlyLossPct && h.segment == r.segment + 1)
+            out << make(Finding::Note,
+                        QStringLiteral("The hold at %1 begins in the last points of the ramp: the residue at the end of the ramp is already %2 % (of %3) lower for that reason.")
+                            .arg(deg(h.temp)).arg(h.earlyPct, 0, 'f', 2).arg(reference),
+                        QStringLiteral("Use the loss and the residue of the hold; their sum is the residue before the hold."));
+        if (!h.gasToAir) continue;
+        const QString lost = QStringLiteral("Loss after the change to air at %1 (%2 % of %3)").arg(deg(h.temp)).arg(h.lossPct, 0, 'f', 2).arg(reference);
+        if (refMg > 0 ? h.lossPct / 100 * refMg < kGasChangeMg : h.lossPct < kGasChangePct)
+            out << make(Finding::Note, lost + QStringLiteral(": too small to be read as carbon; the change of gas alone can shift the balance reading."),
+                        QStringLiteral("Subtract a blank run with the same gas change, or use more sample."));
+        else
+            out << make(Finding::Note,
+                        lost + (h.temp < kOrganicsGoneC ? QStringLiteral(": carbon or organic matter") : QStringLiteral(": mostly carbon")) +
+                            QStringLiteral(" left after the inert ramp. The residue (%1 %) is ash or oxide if the mass is constant at the end of the hold.").arg(h.residuePct, 0, 'f', 2),
+                        QStringLiteral("Check for metals or metal compounds that gain mass on oxidation: they make the carbon too low."));
+    }
     return out;
 }
 

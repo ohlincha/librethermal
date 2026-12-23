@@ -37,6 +37,17 @@ struct Step {
     Atmosphere atmosphere = Atmosphere::Unknown;
 };
 
+// A mass loss during a hold after the ramp, e.g. carbon burnt in air: no onset or DTG peak, there is no ramp.
+struct HoldLoss {
+    int segment = -1;
+    double temp = NAN;               // °C, the median over the hold
+    double lossPct = NAN;            // from where the hold's temperature is reached to its last point, of the reference mass
+    double earlyPct = 0;             // the part of it that lies in the segment before (segments found from the rate end late)
+    double residuePct = NAN;         // at the end of the hold
+    Atmosphere atmosphere = Atmosphere::Unknown;
+    bool gasToAir = false;           // the segment before was inert, this one is oxidising
+};
+
 struct TgaResult {
     bool ok = false;
     QString error;
@@ -53,6 +64,7 @@ struct TgaResult {
     double driftPct = NAN;           // mass change from the segment start to the first step
     double driftFromT = NAN, driftToT = NAN;
     QVector<Step> steps;
+    QVector<HoldLoss> holds;         // later isothermal segments that lose at least the smallest step
     QString smoothing() const;       // "Savitzky–Golay, order 2, 31 points (5.0 K)"
 };
 

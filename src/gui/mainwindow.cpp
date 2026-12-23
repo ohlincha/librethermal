@@ -478,7 +478,7 @@ void MainWindow::refresh() {
     if (blocked) return;
     if (!dsc && analysis_.tga.ok) {
         const TgaResult &r = analysis_.tga;
-        results_->setRowCount(r.steps.size() + 1);
+        results_->setRowCount(r.steps.size() + 1 + r.holds.size());
         for (int k = 0; k < r.steps.size(); ++k) {
             const Step &s = r.steps[k];
             setRow(results_, k, {QString::number(k + 1) + (s.overlapsPrevious ? QStringLiteral(" (overlaps)") : QString()), f(s.onset, 1), f(s.peakT, 1),
@@ -486,6 +486,12 @@ void MainWindow::refresh() {
         }
         setRow(results_, r.steps.size(), {QStringLiteral("Residue at %1 °C").arg(run_.temp[run_.segments[r.segment].end - 1], 0, 'f', 0), QString(), QString(),
                                           QString(), QString(), f(r.residuePct, 2), QString()});
+        const QString none = QStringLiteral("–");
+        for (int k = 0; k < r.holds.size(); ++k) {
+            const HoldLoss &h = r.holds[k];
+            setRow(results_, r.steps.size() + 1 + k, {QStringLiteral("Hold at %1 °C").arg(h.temp, 0, 'f', 0), none, none, none, f(h.lossPct, 2),
+                                                      f(h.residuePct, 2), atmosphereName(h.atmosphere)});
+        }
         smoothing_->setText(r.smoothing());
     } else if (dsc) {
         int row = 0;

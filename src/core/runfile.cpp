@@ -64,11 +64,15 @@ QByteArray runToJson(const Run &run, const Settings &s, const Analysis &a) {
         {"dsc", QJsonObject{{"exoUp", s.dsc.exoUp}, {"baseline", baselineName(s.dsc.baseline)}, {"minSampleMass_mg", s.dsc.minSampleMg},
                             {"autoPeaks", s.autoPeaks}, {"peakWindows", pw}, {"glassWindows", gw}}}};
 
-    QJsonArray steps, peaks, glass, findings;
+    QJsonArray steps, holds, peaks, glass, findings;
     for (const Step &st : a.tga.steps)
         steps.append(QJsonObject{{"onset_C", numv(st.onset)}, {"peak_C", numv(st.peakT)}, {"endset_C", numv(st.endset)},
                                  {"massLoss_pct", numv(st.lossPct)}, {"residue_pct", numv(st.residuePct)},
                                  {"dtgPeak_pct_per_C", numv(st.dtgPeak)}, {"atmosphere", atmosphereName(st.atmosphere)}});
+    for (const HoldLoss &h : a.tga.holds)
+        holds.append(QJsonObject{{"segment", h.segment + 1}, {"temperature_C", numv(h.temp)}, {"massLoss_pct", numv(h.lossPct)},
+                                 {"residue_pct", numv(h.residuePct)}, {"atmosphere", atmosphereName(h.atmosphere)},
+                                 {"changedFromInertToAir", h.gasToAir}});
     for (const DscPeak &p : a.peaks)
         if (p.ok)
             peaks.append(QJsonObject{{"segment", p.window.segment + 1}, {"endothermic", p.endothermic}, {"onset_C", numv(p.onset)},
@@ -79,7 +83,7 @@ QByteArray runToJson(const Run &run, const Settings &s, const Analysis &a) {
                                      {"endset_C", numv(g.endset)}, {"deltaCp_J_gK", numv(g.deltaCp)}});
     for (const Finding &f : a.findings)
         findings.append(QJsonObject{{"level", levelName(f.level)}, {"text", f.text}, {"advice", f.advice}});
-    QJsonObject results{{"steps", steps}, {"peaks", peaks}, {"glassTransitions", glass}, {"findings", findings}};
+    QJsonObject results{{"steps", steps}, {"holds", holds}, {"peaks", peaks}, {"glassTransitions", glass}, {"findings", findings}};
     if (a.tga.ok)
         results["tga"] = QJsonObject{{"residue_pct", numv(a.tga.residuePct)}, {"dtg", a.tga.smoothing()},
                                      {"referenceMass", numv(a.tga.refMass)}};
