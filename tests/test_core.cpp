@@ -3,6 +3,7 @@
 #include "core/analysis.h"
 #include "core/runfile.h"
 #include "core/simulate.h"
+#include "core/ta_qseries.h"
 
 #include <QCoreApplication>
 #include <QTemporaryDir>
@@ -595,6 +596,195 @@ void testReview2() {
         if (q.hasMass()) near(q.mass.last(), 10 - 0.299, 1e-9, "mass = sample mass - loss");
     }
 }
+
+// ---- TA Instruments Q series files, written here (docs/ta-q-series.md) ----
+struct TaFile {
+    QByteArray state = "CLOSED", version = "2.0";
+    QStringList header, sigs;
+    int nsig = -1, columnByte = -1;   // -1: the number of signals
+    QVector<QVector<float>> rows;
+    bool endRow = true;
+    int steps = 3;
+
+    static void put(QByteArray *b, const void *p, int n) { b->append(static_cast<const char *>(p), n); }   // little-endian hosts
+    static QByteArray wide(const QString &s) {
+        QByteArray b;
+        for (QChar c : s) b.append(char(c.unicode() & 0xff)).append(char(c.unicode() >> 8));
+        return b;
+    }
+    QByteArray headerBytes() const {
+        QStringList l{QString::fromLatin1(state), QStringLiteral("VERSION ") + QString::fromLatin1(version), QStringLiteral("Language English")};
+        l << header << QStringLiteral("Nsig %1").arg(nsig < 0 ? int(sigs.size()) : nsig);
+        for (int k = 0; k < sigs.size(); ++k) l << QStringLiteral("Sig%1 %2").arg(k + 1).arg(sigs[k]);
+        return QByteArray("\xff\xfe", 2) + wide(l.join(QStringLiteral("\r\n")) + QStringLiteral("\r\n\f"));
+    }
+    QByteArray bytes() const {
+        QByteArray b = headerBytes();
+        b.append(char(columnByte < 0 ? int(sigs.size()) : columnByte));
+        for (const auto &r : rows)
+            for (float v : r) put(&b, &v, 4);
+        if (endRow)
+            for (int c = 0; c < sigs.size(); ++c) {
+                const float v = c == 0 ? -100.f : c == 1 ? 20.f : 0.f;
+                put(&b, &v, 4);
+            }
+        b.append(QByteArray(20 * steps, '\1'));
+        return b;
+    }
+};
+
+// like a file of a simultaneous TGA + DSC instrument (SDT Q600)
+TaFile taSdt() {
+    TaFile f;
+    f.header = QStringList{QStringLiteral("Instrument SDT Q600 V0.0 Build 0"), QStringLiteral("Operator nobody"), QStringLiteral("Sample test sample"),
+                           QStringLiteral("Size 10.000 mg"), QStringLiteral("Method Ramp"), QStringLiteral("Xcomment Gas1: Nitrogen 100.0 ml/min"),
+                           QStringLiteral("Xcomment Gas2: Air 0.0 ml/min"), QStringLiteral("Exotherm Up"), QStringLiteral("Controls Gas 1  Event OFF  Sampling 1.0 sec/pt"),
+                           QStringLiteral("Date 2000-01-02"), QStringLiteral("Time 03:04:05"), QStringLiteral("OrgMethod 1: Select gas 1"),
+                           QStringLiteral("OrgMethod 2: Ramp 10.00 °C/min to 600.00 °C")};
+    f.sigs = QStringList{QStringLiteral("Time (min)"), QStringLiteral("Temperature (°C)"), QStringLiteral("Weight (mg)"), QStringLiteral("Heat Flow (mW)"),
+                         QStringLiteral("Temperature Difference (°C)"), QStringLiteral("Temperature Difference (µV)"), QStringLiteral("Sample Purge Flow (mL/min)")};
+    for (int i = 0; i <= 3420; ++i) {
+        const double t = i / 60.0, T = 30 + 10 * t;
+        f.rows << QVector<float>{float(t), float(T), float(10 * (1 - 0.4 * logistic(T, 400, 8))), float(5 - 3 * std::exp(-std::pow((T - 220) / 5, 2))), 9.f, 50.f, 100.f};
+    }
+    return f;
+}
+
+// TGA only, like a TGA Q500. This layout is INFERRED: no such file has been seen, only a text export of one, whose
+// signals and marker rows (-3: gas selected, -1: storage off) are used here.
+TaFile taTga() {
+    TaFile f;
+    f.header = QStringList{QStringLiteral("Mode TGA 1000 °C"), QStringLiteral("Instrument TGA Q500 V0.0 Build 0"), QStringLiteral("Module TGA"), QStringLiteral("Sample test sample"),
+                           QStringLiteral("Size 20.0000 mg"), QStringLiteral("Xcomment Gas1: Nitrogen"), QStringLiteral("Xcomment Gas2: Air"),
+                           QStringLiteral("Xcomment Balance Gas: Nitrogen 10.0 ml/min"), QStringLiteral("Controls Gas 2  Event Off  Sampling 0.5"),
+                           QStringLiteral("OrgMethod 1: Select gas 1"), QStringLiteral("OrgMethod 2: Ramp 20.00 °C/min to 630.00 °C")};
+    f.sigs = QStringList{QStringLiteral("Time (min)"), QStringLiteral("Temperature (°C)"), QStringLiteral("Weight (mg)"),
+                         QStringLiteral("Balance Purge Flow (mL/min)"), QStringLiteral("Sample Purge Flow (mL/min)")};
+    f.rows << QVector<float>{-3, 1, 0, 0, 0};
+    for (int i = 0; i <= 1800; ++i) {
+        const double t = i / 60.0, T = 30 + 20 * t;
+        f.rows << QVector<float>{float(t), float(T), float(20 * (1 - 0.9 * logistic(T, 430, 8))), 10.f, 90.f};
+    }
+    f.rows << QVector<float>{-1, 630, 0, 0, 0};
+    return f;
+}
+
+void testTa() {
+    Run r;
+    QString err;
+    auto refused = [&](const QByteArray &b, const char *word, const char *what) {
+        err.clear();
+        const bool ok = readTaQSeries(b, "x", &r, &err);
+        check(!ok && err.contains(QLatin1String(word)) && err.count(u'\n') == 0 && r.size() == 0, what);
+        if (!ok && !err.contains(QLatin1String(word))) std::printf("  said: %s\n", qUtf8Printable(err));
+    };
+    {   // TGA + DSC, through a file, whatever its name
+        QTemporaryDir d;
+        const QString path = d.filePath("run.dat");
+        QFile f(path);
+        check(f.open(QIODevice::WriteOnly) && f.write(taSdt().bytes()) > 0, "write TA file");
+        f.close();
+        check(readText(path, &r, &err), "TA file found by content");
+        check(r.size() == 3421 && r.kindName() == "TGA + DSC", "TA points", r.size());
+        near(r.time.last(), 3420, 1e-2, "TA time in s");
+        near(r.temp.last(), 600, 1e-3, "TA temperature");
+        near(r.mass.last(), 6, 1e-3, "TA weight");
+        near(r.heatFlow.first(), 5, 1e-6, "TA heat flow, not a temperature difference");
+        near(r.sampleMass, 10, 1e-9, "TA size");
+        check(!r.massPercent && !r.heatFlowPerGram && !r.heatFlowArbitrary && r.exoUp == Stated::Yes, "TA units and sign");
+        check(r.sample == "test sample" && r.instrument.startsWith("SDT Q600") && r.measured == "2000-01-02 03:04:05" && r.purgeGas.startsWith("Nitrogen"), "TA header");
+        check(r.method.contains("Ramp 10.00 °C/min"), "TA method");
+        check(r.segments.size() == 1 && r.segments[0].atmosphere == Atmosphere::Inert, "TA segment and atmosphere", r.segments.size());
+        near(r.segments[0].rate, 10, 0.01, "TA rate");
+        Settings s;
+        const Analysis a = analyse(r, &s);
+        check(a.tga.steps.size() == 1, "TA one step", a.tga.steps.size());
+        if (!a.tga.steps.isEmpty()) near(a.tga.steps[0].lossPct, 40, 0.5, "TA step");
+        const QString rep = reportText(r, s, a);
+        check(rep.contains("Purge gas: Nitrogen") && !rep.contains("nobody"), "report: gas, no operator");
+        Run q;
+        Settings qs;
+        check(runFromJson(runToJson(r, s, a), &q, &qs, &err) && q.sample == r.sample && q.method == r.method && q.purgeGas == r.purgeGas &&
+                  q.instrument == r.instrument && q.measured == r.measured, "TA header kept in the run file");
+    }
+    {   // TGA only
+        check(readTaQSeries(taTga().bytes(), "x", &r, &err), "TGA-only file");
+        check(r.size() == 1801 && r.kindName() == "TGA", "marker rows are no points", r.size());
+        near(r.mass.first(), 20, 1e-3, "TGA-only weight");
+        near(r.mass.last(), 2, 1e-3, "TGA-only residue");
+        check(r.segments.size() == 1 && r.segments[0].atmosphere == Atmosphere::Inert, "gas selected by the method, not Controls");
+        check(r.notes.join(' ').contains("2 rows that mark an event"), "marker rows mentioned");
+    }
+    {   // purge gas: changed in the run, not named, not given at all
+        TaFile f = taTga();
+        f.header << "OrgMethod 3: Select gas 2";
+        check(readTaQSeries(f.bytes(), "x", &r, &err) && r.segments[0].atmosphere == Atmosphere::Unknown && r.purgeGas == "Nitrogen, then Air", "gas change: not assumed");
+        f = taTga();
+        f.header.removeAll(QStringLiteral("Xcomment Gas1: Nitrogen"));
+        check(readTaQSeries(f.bytes(), "x", &r, &err) && r.segments[0].atmosphere == Atmosphere::Unknown, "gas without a name");
+        f.header = QStringList{"Sample x", "Comment nitrogen"};
+        check(readTaQSeries(f.bytes(), "x", &r, &err) && r.segments[0].atmosphere == Atmosphere::Unknown && r.purgeGas.isEmpty(), "no gas in the header");
+        near(r.sampleMass, 20, 1e-3, "no size: first weight");
+    }
+    {   // other units and order of the columns
+        TaFile f;
+        f.header = QStringList{"Size 10000 µg", "Exotherm Down"};
+        f.sigs = QStringList{"Time (s)", "Heat Flow (µW)", "Weight (µg)", "Temperature (°F)"};
+        for (int i = 0; i < 100; ++i) f.rows << QVector<float>{float(i), 2000, 10000, float(212 + i)};
+        // the end row's second column is this file's heat flow; the reader looks at the first column and the zeros
+        check(readTaQSeries(f.bytes(), "x", &r, &err), "other units read");
+        if (r.size()) {
+            near(r.time.last(), 99, 1e-6, "s");
+            near(r.heatFlow.first(), 2, 1e-6, "µW");
+            near(r.mass.first(), 10, 1e-6, "µg");
+            near(r.temp.first(), 100, 1e-6, "°F");
+            near(r.sampleMass, 10, 1e-6, "size in µg");
+        }
+        check(r.exoUp == Stated::Unknown, "Exotherm Down not trusted");
+        f.sigs[3] = "Temperature (furlong)";
+        refused(f.bytes(), "furlong", "unknown temperature unit");
+        f.sigs[3] = "Temperature (°C)", f.sigs[2] = "Weight (stone)", f.sigs[1] = "Pressure (kPa)";
+        refused(f.bytes(), "stone", "unknown weight unit");
+    }
+    {   // damaged, truncated, unknown
+        const TaFile good = taSdt();
+        const QByteArray b = good.bytes();
+        const int head = int(good.headerBytes().size());
+        refused(b.left(head / 2), "ends inside the header", "cut in the header");
+        refused(b.left(head), "no data", "cut after the header");
+        refused(b.left(head + 1 + 28 * 1000), "end of the data is missing", "cut between rows");
+        refused(b.left(head + 1 + 28 * 1000 + 13), "end of the data is missing", "cut in a row");
+        refused(b.left(b.size() - 7), "method steps", "cut in the step records");
+        for (int n = 0; n < b.size(); n += n < head + 200 ? 1 : 997)
+            if (n % 20 != b.size() % 20 || n < b.size() - 60) check(!readTaQSeries(b.left(n), "x", &r, &err) && r.size() == 0, "any cut is refused", n);
+        TaFile f = good;
+        f.sigs.removeLast();
+        f.columnByte = 6;
+        refused(f.bytes(), "", "rows wider than the header says");
+        f.columnByte = 7;
+        refused(f.bytes(), "lists 6 signals, the data have 7", "column count differs");
+        f = good, f.nsig = 5;
+        refused(f.bytes(), "announces 5 signals but names 7", "Nsig wrong");
+        f = good, f.nsig = 2000000000;
+        refused(f.bytes(), "number of signals", "Nsig absurd");
+        f = good, f.version = "3.1";
+        refused(f.bytes(), "version", "unknown version");
+        f = good, f.state = "OPEN";
+        refused(f.bytes(), "not closed", "not closed");
+        f = good, f.rows[100][2] = NAN;
+        refused(f.bytes(), "not a number", "NaN");
+        f = good, f.rows[100][0] = 0;
+        refused(f.bytes(), "back in time", "time goes back");
+        f = good, f.rows[100][0] = -2;
+        refused(f.bytes(), "negative time", "a measured row is no marker");
+        f = good, f.rows[100][1] = 1e20f;
+        refused(f.bytes(), "impossible temperature", "temperature");
+        refused("CLOSED\r\nVERSION 1.0\r\nRun 1\r\n", "version", "8-bit version");
+        // the software's text export is not this format
+        check(!isTaQSeries("CLOSED\nVersion\t2.0\nNsig\t3\nStartOfData\n0\t1\t2\n"), "text export is not binary");
+        check(!isTaQSeries("Time,Temp\n1,2\n") && !isTaQSeries(QByteArray()) && !isTaQSeries(QByteArray("\xff\xfe", 2)), "others are not TA");
+    }
+}
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -606,6 +796,7 @@ int main(int argc, char **argv) {
     testJson();
     testFixes();
     testReview2();
+    testTa();
     if (failures) {
         std::printf("%d failures\n", failures);
         return 1;

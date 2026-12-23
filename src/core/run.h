@@ -38,6 +38,7 @@ struct Run {
     QString heatFlowUnknownUnit;      // the file's heat-flow unit when it is not one we know (a Warning; no enthalpy)
     QVector<double> dtgFile;    // a derivative column as exported (not used for analysis; ours is recomputed)
     QString dtgUnit;
+    QString sample, instrument, method, measured, purgeGas;   // as the file states them; empty when it does not
     double sampleMass = NAN;    // mg (from the header or entered)
     Stated blankCorrected = Stated::Unknown;   // blank crucible / buoyancy subtracted
     Stated exoUp = Stated::Unknown;            // DSC sign convention as the file states it
@@ -51,7 +52,8 @@ struct Run {
     QString kindName() const;   // "TGA", "DSC", "TGA + DSC"
 };
 
-// Reads a text export. Returns false with a reason when no temperature column with mass or heat flow is found.
+// Reads a run by its content: a TA Instruments Q series file (core/ta_qseries.h) or else a text export.
+// readTextData: text only. Returns false with a reason when no temperature column with mass or heat flow is found.
 bool readText(const QString &path, Run *run, QString *error);
 bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QString *error);
 

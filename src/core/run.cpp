@@ -1,4 +1,5 @@
 #include "core/run.h"
+#include "core/ta_qseries.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -304,7 +305,9 @@ bool readText(const QString &path, Run *run, QString *error) {
         if (error) *error = QStringLiteral("Cannot open %1: %2").arg(QFileInfo(path).fileName(), f.errorString());
         return false;
     }
-    const bool ok = readTextData(f.readAll(), QFileInfo(path).completeBaseName(), run, error);
+    const QByteArray bytes = f.readAll();
+    const QString name = QFileInfo(path).completeBaseName();
+    const bool ok = isTaQSeries(bytes) ? readTaQSeries(bytes, name, run, error) : readTextData(bytes, name, run, error);
     if (ok) run->path = path;
     return ok;
 }

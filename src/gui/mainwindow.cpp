@@ -274,7 +274,7 @@ MainWindow::MainWindow() {
     auto *file = menuBar()->addMenu(QStringLiteral("&File"));
     open_ = file->addAction(QStringLiteral("Open…"), QKeySequence::Open, this, [this] {
         const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("Open a run"), QSettings().value("dir").toString(),
-                                                       QStringLiteral("Thermal analysis runs (*.txt *.csv *.tsv *.dat *.asc *.json);;All files (*)"));
+                                                       QStringLiteral("Thermal analysis runs (*.txt *.csv *.tsv *.dat *.asc *.json *.001 *.002 *.003 *.004 *.005 *.006 *.007 *.008 *.009 *.0?\?);;All files (*)"));
         if (!p.isEmpty()) openFile(p);
     });
     save_ = file->addAction(QStringLiteral("Save run…"), QKeySequence::Save, this, &MainWindow::saveRun);
@@ -753,7 +753,7 @@ void MainWindow::about() {
                                       "analysis only, no instrument control.</p>"
                                       "<p>Reads text exports and its own run files; reports mass-loss steps, DSC peaks, enthalpies and glass "
                                       "transitions, with a plain verdict and what to do.</p>"
-                                      "<p>Tested with: synthetic and simulated runs only.</p>"
+                                      "<p>Tested with: synthetic and simulated runs, and two files of a TA Instruments SDT Q600.</p>"
                                       "<p>C. André Ohlin, Umeå University</p><p>MIT licence · github.com/ohlincha/librethermal</p>")
                            .arg(QStringLiteral(LIBRETHERMAL_VERSION)));
 }

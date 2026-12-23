@@ -90,6 +90,11 @@ QByteArray runToJson(const Run &run, const Settings &s, const Analysis &a) {
                            {"name", run.name},
                            {"source", run.path},
                            {"sourceFormat", run.format},
+                           {"sample", run.sample},
+                           {"instrument", run.instrument},
+                           {"method", run.method},
+                           {"measured", run.measured},
+                           {"purgeGas", run.purgeGas},
                            {"sampleMass_mg", numv(run.sampleMass)},
                            {"blankSubtracted", stated(run.blankCorrected)},
                            {"exoUpInFile", stated(run.exoUp)},
@@ -117,6 +122,11 @@ bool runFromJson(const QByteArray &json, Run *run, Settings *s, QString *error) 
     run->name = o["name"].toString();
     run->path = o["source"].toString();
     run->format = o["sourceFormat"].toString();
+    run->sample = o["sample"].toString();
+    run->instrument = o["instrument"].toString();
+    run->method = o["method"].toString();
+    run->measured = o["measured"].toString();
+    run->purgeGas = o["purgeGas"].toString();
     run->sampleMass = numf(o["sampleMass_mg"]);
     run->blankCorrected = stated(o["blankSubtracted"].toString());
     run->exoUp = stated(o["exoUpInFile"].toString());

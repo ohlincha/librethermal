@@ -35,6 +35,9 @@ QString reportText(const Run &run, const Settings &s, const Analysis &a) {
     QTextStream t(&out);
     t << "LibreThermal report: " << run.name << " (" << run.kindName() << ")\n";
     if (!run.path.isEmpty()) t << "File: " << run.path << "\n";
+    for (const auto &[label, value] : {std::pair{"Sample", run.sample}, {"Instrument", run.instrument}, {"Measured", run.measured},
+                                       {"Method", run.method}, {"Purge gas", run.purgeGas}})
+        if (!value.isEmpty()) t << label << ": " << value << "\n";
     t << "Sample mass: " << (run.sampleMass > 0 ? num(run.sampleMass, 3) + " mg" : QStringLiteral("not known")) << "\n";
     t << "Segments:\n";
     for (int k = 0; k < run.segments.size(); ++k) {

@@ -4,7 +4,7 @@
 instrument. It reads exported runs and reports mass-loss steps, DSC peaks, enthalpies and glass transitions, each
 run with a plain verdict and what to do.
 
-**Latest release: [0.1.1](https://github.com/ohlincha/librethermal/releases/latest)**. Tested on synthetic and simulated runs only; no real instrument file yet.
+**Latest release: [0.1.1](https://github.com/ohlincha/librethermal/releases/latest)**. Tested on synthetic and simulated runs; the reader below (not in 0.1.1 yet) also on two files of a TA Instruments SDT Q600.
 
 ![LibreThermal on its simulated TGA run](docs/screenshot.png)
 
@@ -17,7 +17,7 @@ The screenshot shows the simulator's TGA of an LFP cathode coating in air (illus
   space separated, decimal point or comma, a units row, several segments (a segment column, or one block per
   segment). Sample mass, atmosphere, blank correction and the sign convention are read from the header when stated.
 - Its own run files (.json: data, settings and results), opened like a fresh run.
-- Vendor files: later, once real files are in hand.
+- TA Instruments Q series data files (.001, .002 ...; [layout](docs/ta-q-series.md)): tried on SDT Q600 files; no TGA Q500 file has been tried.
 
 ## What it reports
 
