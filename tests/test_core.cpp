@@ -8,6 +8,7 @@
 #include "core/ta_trios_xls.h"
 #include "core/xls.h"
 
+#include <QJsonArray>
 #include <QtEndian>
 #include <QCoreApplication>
 #include <QTemporaryDir>
@@ -261,6 +262,135 @@ void testDsc() {
         check(heating[k].endothermic, "melting is endothermic");
     }
     check(ss.dsc.exoUp, "exo up taken from the file");
+}
+
+const Answer *answerOf(const Assessment &a, const char *name, bool dsc = false) {
+    for (const Answer &x : a.answers)
+        if (x.dsc == dsc && x.name == QLatin1String(name)) return &x;
+    return nullptr;
+}
+bool says(const Assessment &a, const char *name, Level l, const char *text, const char *todo = "", bool dsc = false) {
+    const Answer *x = answerOf(a, name, dsc);
+    const bool ok = x && x->level == l && x->text.contains(QString::fromUtf8(text)) && x->todo.contains(QString::fromUtf8(todo)) && x->todo.isEmpty() == (l == Level::Ok);
+    if (!ok && x) std::printf("  %s: %s | %s\n", qPrintable(answerWords(x->level)), qPrintable(x->text), qPrintable(x->todo));
+    return ok;
+}
+// the mark on this row about this topic concerns exactly these numbers and says this
+bool marks(const Assessment &a, Mark::Row row, int k, const char *topic, int what, const char *text) {
+    for (const Mark *m : a.at(row, k))
+        if (m->topic == QLatin1String(topic) && m->what == what && markText(*m).contains(QString::fromUtf8(text))) return true;
+    for (const Mark *m : a.at(row, k)) std::printf("  %s %d: %s\n", qPrintable(m->topic), m->what, qPrintable(markText(*m)));
+    return false;
+}
+int marksAbout(const Assessment &a, const char *topic) {
+    int n = 0;
+    for (const Mark &m : a.marks) n += m.topic == QLatin1String(topic);
+    return n;
+}
+
+// which finding goes to which answer and number, and the words that name the step or peak
+void testAssessment() {
+    auto runOf = [](const Prog &p, Stated blank = Stated::Yes) {
+        Run r;
+        r.time = p.t, r.temp = p.T, r.mass = p.m, r.sampleMass = p.m.first(), r.blankCorrected = blank;
+        detectSegments(&r);
+        for (Segment &g : r.segments) g.atmosphere = Atmosphere::Inert;
+        return r;
+    };
+    auto of = [](const Run &r) {
+        Settings s;
+        return analyse(r, &s);
+    };
+    {   // all well: said, with what was checked
+        const Assessment a = of(simulateTga()).assessment;
+        check(says(a, "Mass losses", Level::Ok, "3 mass losses and the residue") && says(a, "Temperatures", Level::Ok, "3 steps at 10.0 K/min"), "good TGA: both answers");
+        check(a.marks.isEmpty() && a.checkedTga.startsWith(QLatin1String("Checked: noise")), "good TGA: no mark");
+        const Assessment d = of(simulateDsc()).assessment;
+        check(says(d, "Heat", Level::Ok, "ΔH of 4 peaks", "", true) && says(d, "Temperatures", Level::Ok, "4 events", "", true) && d.marks.isEmpty(), "good DSC: both answers");
+    }
+    {   // the blank is told where it matters only: 10 mg and large numbers, then a residue near zero
+        const Assessment big = of(runOf(tgaProgramme(0, 30, 700, 10, [](double T) { return 10 * (1 - 0.3 * logistic(T, 400, 10)); }), Stated::Unknown)).assessment;
+        check(says(big, "Mass losses", Level::Ok, "1 mass loss") && big.marks.isEmpty(), "10 mg without a blank: no mark");
+        check(big.checkedTga.contains(QLatin1String("Not stated: blank")) && detailsText(big).contains(QLatin1String("No blank (buoyancy) correction stated")), "... but said below and in Details");
+        const Assessment low = of(runOf(tgaProgramme(0, 30, 700, 10, [](double T) { return 2 * (1 - 0.99 * logistic(T, 400, 4)); }), Stated::No)).assessment;
+        check(says(low, "Mass losses", Level::Check, "Without a blank run, the residue is uncertain by about 2.0 % of the initial mass", "Subtract a blank run"), "2 mg: the residue");
+        check(marks(low, Mark::RampResidue, 0, "blank", Mark::Residue, "Check: residue ± 2.0 % without a blank") && marksAbout(low, "blank") == 1, "2 mg: mark on the residue only");
+        check(says(low, "Temperatures", Level::Ok, "1 step"), "the blank does not touch the temperatures");
+        near(blankShiftMg(30, 700), 0.040, 0.001, "estimated effect of a blank");
+        Run r = runOf(tgaProgramme(0, 30, 700, 10, [](double T) { return 10 * (1 - 0.3 * logistic(T, 400, 10)); }), Stated::Unknown);
+        for (double &m : r.mass) m *= 10;
+        r.massPercent = true, r.sampleMass = NAN;
+        check(of(r).assessment.checkedTga.contains(QLatin1String("Not checked: effect of a blank")), "mass not known: blank not checked");
+    }
+    {   // overlap: a small step beside a large one; only the small one is uncertain
+        const Assessment a = of(runOf(tgaProgramme(0, 30, 600, 10, [](double T) { return 10 * (1 - 0.05 * logistic(T, 300, 8) - 0.05 * logistic(T, 350, 8)); }))).assessment;
+        const Answer *x = answerOf(a, "Mass losses");
+        check(x && (x->level == Level::Ok || x->text.contains(QLatin1String("teps 1 and 2 overlap"))), "overlap named by its steps");
+        const Assessment b = of(runOf(tgaProgramme(0, 30, 600, 10, [](double T) { return 10 * (1 - 0.5 * logistic(T, 300, 10) - 0.05 * logistic(T, 370, 10)); }))).assessment;
+        check(says(b, "Mass losses", Level::Check, "Steps 1 and 2 overlap, so the loss of step 2 is uncertain. Step 1 and the residue can be reported.", "Report steps 1 and 2 together (5"), "small step in the tail of a large one");
+        check(marks(b, Mark::Step, 1, "overlap", Mark::Loss, "Check: overlaps step 1, together 5") && marksAbout(b, "overlap") == 1, "overlap mark on step 2 only");
+    }
+    {   // a step that began before the ramp
+        const Assessment a = of(runOf(tgaProgramme(0, 30, 600, 10, [](double T) { return 10 * (1 - 0.06 * logistic(T, 30, 8) - 0.4 * logistic(T, 400, 10)); }))).assessment;
+        check(says(a, "Temperatures", Level::Check, "Step 1 began before the ramp, so its temperatures are only those of the start. Step 2 can be reported.", "Leave them out"), "began before the ramp: temperatures");
+        check(says(a, "Mass losses", Level::Check, "its loss is at least 2.", "Give step 1 as a lower limit."), "began before the ramp: loss");
+        check(marks(a, Mark::Step, 0, "start", Mark::Temps, "Do not use the temperatures: it began before the ramp"), "began before the ramp: mark");
+    }
+    {   // noise and drift
+        std::mt19937 rng(3);
+        const Normal noise{0, 0.008};
+        const Assessment a = of(runOf(tgaProgramme(0, 30, 700, 10, [&](double T) { return 10 * (1 - 0.01 * logistic(T, 400, 15)) + noise(rng); }, 1))).assessment;
+        check(says(a, "Mass losses", Level::Check, "may be noise", "more sample") && says(a, "Temperatures", Level::Check, "may be noise", "more sample"), "noise: both answers");
+        const Assessment d = of(runOf(tgaProgramme(0, 30, 600, 10, [](double T) { return 10 * (1 + 0.0002 * (T - 30) - 0.05 * logistic(T, 450, 10)); }))).assessment;
+        check(marks(d, Mark::Step, 0, "drift", Mark::Loss, "% gained just before it") && marksAbout(d, "drift") == 1, "drift: the small step, not the residue of 95 %");
+    }
+    {   // the heating rate matters only at a step
+        auto change = [&](double at) {
+            Prog p;
+            for (double t = 0, T = 30; T < 600; t += 2) {
+                p.t << t, p.T << T, p.m << 10 * (1 - 0.05 * logistic(T, 450, 10));
+                T += (T < at ? 10.0 : 5.0) / 60 * 2;
+            }
+            return of(runOf(p));
+        };
+        const Analysis a = change(300);
+        check(says(a.assessment, "Temperatures", Level::Check, "The heating rate at step 1 was 5.0 K/min, not ", "Give the rate at the step"), "rate at the step");
+        check(says(a.assessment, "Mass losses", Level::Ok, "1 mass loss"), "the rate does not touch the losses");
+        const Analysis b = change(560);
+        check(hasFinding(b.findings, Finding::Warning, "heating rate not constant") && marksAbout(b.assessment, "rate") == 0 && detailsText(b.assessment).contains(QLatin1String("Heating rate not constant")),
+              "rate changed after the step: in Details only");
+    }
+    {   // DSC: sign, unit, mass
+        Run r = simulateDsc();
+        Settings s;
+        s.dsc.exoUp = false;
+        Analysis a = analyse(r, &s, false);
+        check(says(a.assessment, "Heat", Level::Check, "The file says exo up, but exo down is set", "Set Sign to exo up", true) && marks(a.assessment, Mark::Peak, 0, "sign", Mark::Direction, "may be swapped"), "sign swapped");
+        r.exoUp = Stated::Unknown;
+        a = of(r);
+        check(says(a.assessment, "Heat", Level::Ok, "does not say which way is exothermic; up is used", "", true), "sign not stated: said, not amber");
+        r.sampleMass = NAN;
+        a = of(r);
+        check(says(a.assessment, "Heat", Level::No, "No ΔH per gram: the sample mass is not known.", "Enter the sample mass.", true) && says(a.assessment, "Temperatures", Level::Ok, "events", "", true), "no mass: no heat, temperatures stay");
+        r = simulateDsc();
+        r.heatFlowArbitrary = true;
+        check(says(of(r).assessment, "Heat", Level::No, "not calibrated", "Export the calibrated", true), "not calibrated");
+        r = simulateDsc();
+        r.sampleMass = 0.25;
+        check(marks(of(r).assessment, Mark::Peak, 1, "mass", Mark::Heat, "ΔH ± 8 % from weighing"), "very small DSC sample");
+    }
+    {   // a Stop: every answer says why, in the report too; the same words in the run file
+        Run r;
+        for (int i = 0; i < 200; ++i) r.time << i * 6, r.temp << 600 - i, r.mass << 10;
+        detectSegments(&r);
+        Settings s;
+        const Analysis a = analyse(r, &s);
+        check(says(a.assessment, "Mass losses", Level::No, "The run has no heating segment. No numbers are shown.", "heating ramp") && says(a.assessment, "Temperatures", Level::No, "no heating segment", "heating ramp"), "Stop: both answers");
+        const QString report = reportText(r, s, a);
+        const QJsonArray j = toJson(a.assessment)["answers"].toArray();
+        check(j.size() == a.assessment.answers.size(), "answers in the run file");
+        for (const QJsonValue &v : j) check(report.contains(v["text"].toString()) && report.contains(v["todo"].toString()), "same words in the report and the run file");
+    }
 }
 
 void testChecks() {
@@ -1347,6 +1477,7 @@ void testHoldLoss() {
         check(h.gasToAir && h.segment == 1 && h.atmosphere == A, "gas changed at the hold");
     }
     check(hasFinding(a.findings, Finding::Note, "mostly carbon") && !hasFinding(a.findings, Finding::Warning, "carbon"), "carbon note");
+    check(marks(a.assessment, Mark::Hold, 0, "carbon", 0, "Mostly C, burnt in air"), "carbon: a remark at the hold, no warning");
     const QString report = reportText(r, s, a);
     check(report.contains(QStringLiteral("Hold at 700 °C: onset –, DTG peak –, endset –, mass loss 1")), "hold in the report");
     const QByteArray json = runToJson(r, s, a);
@@ -1382,6 +1513,7 @@ void testHoldLoss() {
     s.tga.minStepPct = 0.2;
     const Analysis small = analyse(rampThenHold(N, A, 0.35, 0.0001), &s);   // 0.0175 mg
     check(small.tga.holds.size() == 1 && hasFinding(small.findings, Finding::Note, "too small") && !hasFinding(small.findings, Finding::Note, "mostly carbon"), "small loss is not read as carbon");
+    check(marks(small.assessment, Mark::Hold, 0, "gas", Mark::Loss, "too small to be read as C") && says(small.assessment, "Mass losses", Level::Check, "too small to be read as C", "same gas change"), "small loss in air: marked at the hold");
     check(analyse(rampThenHold(N, A, 0, 0.02), &s).tga.holds.isEmpty(), "scatter is not a loss");
     s = Settings{};
 
@@ -1404,6 +1536,7 @@ int main(int argc, char **argv) {
     testTga();
     testDsc();
     testChecks();
+    testAssessment();
     testJson();
     testFixes();
     testReview2();

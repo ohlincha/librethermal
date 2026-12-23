@@ -44,8 +44,9 @@ QLabel *section(const QString &t, QWidget *p) {
     return l;
 }
 QString f(double v, int d) { return std::isfinite(v) ? QString::number(v, 'f', d) : QStringLiteral("–"); }
-QString levelColour(Finding::Level l) {
-    return l == Finding::Stop ? QStringLiteral("#e5534b") : l == Finding::Warning ? QStringLiteral("#d4a72c") : QStringLiteral("#8b949e");
+QColor levelColour(Level l) {   // readable on the theme's background
+    const bool light = Theme::current().name == QLatin1String("light");
+    return QColor(l == Level::No ? (light ? "#C0271F" : "#FF6B61") : l == Level::Check ? (light ? "#8F5600" : "#F2A33A") : (light ? "#1F7A50" : "#4CC38A"));
 }
 QTableWidget *table(const QStringList &head, QWidget *p) {
     auto *t = new QTableWidget(0, head.size(), p);
@@ -66,6 +67,34 @@ void setRow(QTableWidget *t, int r, const QStringList &v) {
         it->setTextAlignment((j ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
         t->setItem(r, j, it);
     }
+}
+// a number and its unit stay on one line
+QString keep(QString t) {
+    return t.replace(QLatin1String("K/min"), QStringLiteral("K/\u2060min")).replace(QRegularExpression(QStringLiteral("(\\d) (?=%|°C|K/|mg)")), QStringLiteral("\\1\u00a0"));
+}
+// the marks of a row: the numbers they concern in colour, the words in the last column. whatOf: what each column shows (Mark::What).
+void setMarks(QTableWidget *t, int r, const QVector<const Mark *> &marks, const QVector<int> &whatOf) {
+    QStringList words;
+    Level worst = Level::Ok;
+    for (const Mark *m : marks) {
+        words << markText(*m);
+        worst = std::max(worst, m->level);
+        for (int j = 0; j < whatOf.size(); ++j)
+            if (auto *it = t->item(r, j); it && (whatOf[j] & m->what) && !it->data(Qt::UserRole).toBool()) {
+                it->setForeground(levelColour(m->level));
+                it->setData(Qt::UserRole, true);   // the worst mark comes first
+            }
+    }
+    for (int k = 1; k < words.size(); ++k)   // "Check: a; b"
+        if (words[k].startsWith(QLatin1String("Check: ")) && words[0].startsWith(QLatin1String("Check: "))) words[k] = words[k].mid(7);
+    auto *it = new QTableWidgetItem(keep(words.join(QStringLiteral("; "))));
+    it->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    it->setForeground(worst == Level::Ok ? QBrush(Theme::current().muted) : QBrush(levelColour(worst)));
+    t->setItem(r, whatOf.size(), it);
+}
+bool has(const Assessment &a, Mark::Row row, int k, int what) {
+    for (const Mark *m : a.at(row, k)) if (m->what & what) return true;
+    return false;
 }
 QDoubleSpinBox *spin(QWidget *p, double lo, double hi, int dec, double step, const QString &suffix) {
     auto *s = new QDoubleSpinBox(p);
@@ -202,16 +231,20 @@ MainWindow::MainWindow() {
     plot_->setFreeZoom(true);
     plot_->setPlaceholder(QStringLiteral("Open a TGA or DSC export (File ▸ Open), or Simulate."));
     results_ = table({QStringLiteral("Step"), QStringLiteral("Onset (°C)"), QStringLiteral("DTG peak (°C)"), QStringLiteral("Endset (°C)"),
-                      QStringLiteral("Mass loss (%)"), QStringLiteral("Residue (%)"), QStringLiteral("Atmosphere")},
+                      QStringLiteral("Loss (%)"), QStringLiteral("Residue (%)"), QStringLiteral("Gas"), QStringLiteral("Before you use it")},
                      centre);
-    auto *split = new QSplitter(Qt::Vertical, centre);
+    results_->setWordWrap(true);
+    results_->setTextElideMode(Qt::ElideNone);
+    results_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    results_->setSelectionMode(QAbstractItemView::NoSelection);
+    auto *split = split_ = new QSplitter(Qt::Vertical, centre);
     split->addWidget(plot_);
     split->addWidget(results_);
     split->setSizes({520, 200});
     cv->addWidget(split, 1);
     body->addWidget(centre, 1);
 
-    // right: sample name, run controls, the sample, the verdict
+    // right: sample name, run controls, the sample, the answers
     auto *right = new QFrame(root);
     right->setObjectName(QStringLiteral("sidePanel"));
     right->setProperty("side", "right");
@@ -225,7 +258,7 @@ MainWindow::MainWindow() {
     rv->addWidget(name_);
     simulate_ = new QPushButton(QStringLiteral("Simulate"), right);
     simulate_->setObjectName(QStringLiteral("measure"));
-    simulate_->setMinimumHeight(48);
+    simulate_->setStyleSheet(QStringLiteral("min-height: 26px; padding: 6px"));
     rv->addWidget(simulate_);
     simKind_ = new QComboBox(right);
     for (const char *n : kSimNames) simKind_->addItem(QString::fromUtf8(n));
@@ -235,6 +268,7 @@ MainWindow::MainWindow() {
     stop_->setObjectName(QStringLiteral("stop"));
     clear_ = new QPushButton(QStringLiteral("Clear"), right);
     clear_->setObjectName(QStringLiteral("clear"));
+    for (auto *b : {stop_, clear_}) b->setStyleSheet(QStringLiteral("min-height: 24px; padding: 5px"));
     row->addWidget(stop_);
     row->addWidget(clear_);
     rv->addLayout(row);
@@ -250,21 +284,36 @@ MainWindow::MainWindow() {
     form->addRow(QStringLiteral("Blank subtracted"), blank_);
     rv->addLayout(form);
     rv->addSpacing(6);
-    rv->addWidget(section(QStringLiteral("Segments"), right));
+    rv->addWidget(section(QStringLiteral("Segments (rate in K/min)"), right));
     segments_ = table({QStringLiteral("#"), QStringLiteral("Programme"), QStringLiteral("K/min"), QStringLiteral("Atmosphere")}, right);
-    segments_->setMaximumHeight(130);
+    segments_->horizontalHeader()->hide();   // "1  30 → 700 °C  10.0  Inert" needs no headings
+    segments_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    segments_->horizontalHeader()->setMinimumSectionSize(10);
+    const int widths[] = {20, 108, 54};
+    for (int j = 0; j < 3; ++j) segments_->setColumnWidth(j, widths[j]);
+    segments_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    segments_->setStyleSheet(QStringLiteral("QTableWidget::item { padding: 0 3px; }"));
     segments_->setSelectionMode(QAbstractItemView::NoSelection);
     rv->addWidget(segments_);
     rv->addSpacing(6);
-    rv->addWidget(section(QStringLiteral("Verdict"), right));
-    verdict_ = new QLabel(right);
-    verdict_->setProperty("role", "title");
-    verdict_->setWordWrap(true);
-    rv->addWidget(verdict_);
-    findings_ = new QTextBrowser(right);
-    findings_->setFrameShape(QFrame::NoFrame);
-    findings_->setStyleSheet(QStringLiteral("background: transparent"));
-    rv->addWidget(findings_, 1);
+    for (int k = 0; k < 3; ++k) {
+        auto *box = answerBox_[k] = new QFrame(right);
+        box->setObjectName(QStringLiteral("answer"));
+        auto *bv = new QVBoxLayout(box);
+        bv->setContentsMargins(10, 0, 0, 0);
+        bv->setSpacing(1);
+        answerName_[k] = section(QString(), box);
+        for (QLabel **l : {&answerWord_[k], &answerText_[k], &answerTodo_[k]}) *l = new QLabel(box);
+        for (QLabel *l : {answerText_[k], answerTodo_[k]}) l->setWordWrap(true), l->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        for (QLabel *l : {answerName_[k], answerWord_[k], answerText_[k], answerTodo_[k]}) bv->addWidget(l);
+        rv->addWidget(box);
+        rv->addSpacing(4);
+    }
+    checked_ = new QLabel(right);
+    checked_->setWordWrap(true);
+    connect(checked_, &QLabel::linkActivated, this, &MainWindow::showDetails);
+    rv->addWidget(checked_);
+    rv->addStretch(1);
     body->addWidget(right);
     setCentralWidget(root);
     status_ = new QLabel(this);
@@ -393,7 +442,9 @@ void MainWindow::fillSegments() {
         const Segment &g = run_.segments[k];
         const QString prog = g.type == SegmentType::Isothermal ? QStringLiteral("hold %1 °C").arg(g.tStart, 0, 'f', 0)
                                                                : QStringLiteral("%1 → %2 °C").arg(g.tStart, 0, 'f', 0).arg(g.tEnd, 0, 'f', 0);
-        setRow(segments_, k, {QString::number(k + 1), prog, g.type == SegmentType::Isothermal ? QStringLiteral("–") : f(g.rate, 1)});
+        setRow(segments_, k, {QString::number(k + 1), prog, g.type == SegmentType::Isothermal ? QString() : f(g.rate, 1)});
+        segments_->item(k, 1)->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        segments_->setRowHeight(k, 34);
         auto *c = new QComboBox(segments_);
         c->addItems({QStringLiteral("Not stated"), QStringLiteral("Inert"), QStringLiteral("Air")});
         c->setCurrentIndex(g.atmosphere == Atmosphere::Inert ? 1 : g.atmosphere == Atmosphere::Air ? 2 : 0);
@@ -405,6 +456,7 @@ void MainWindow::fillSegments() {
         });
         segments_->setCellWidget(k, 3, c);
     }
+    segments_->setFixedHeight(std::clamp<int>(run_.segments.size(), 1, 3) * 34 + 2 * segments_->frameWidth() + 2);   // more: they scroll in their own box
 }
 
 void MainWindow::setRun(const Run &run, const Settings &s, bool followFile) {
@@ -441,8 +493,7 @@ void MainWindow::refresh() {
     const bool dsc = modes_->currentRow() == 1;
     results_->setRowCount(0);
     smoothing_->clear();
-    findings_->clear();
-    verdict_->clear();
+    updateAnswers();
     if (run_.size() == 0) {
         plot_->clear();
         updateEnabled();
@@ -452,45 +503,40 @@ void MainWindow::refresh() {
     else plotTga();
     updateEnabled();
     if (simulating_) {
-        verdict_->setText(QStringLiteral("Simulating"));
         return;
     }
     if (!analysed_) return;
     const bool blocked = blocks(analysis_.findings);
-    int warnings = 0;
-    for (const Finding &x : analysis_.findings) warnings += x.level == Finding::Warning;
-    verdict_->setText(blocked ? QStringLiteral("Not reportable") : warnings ? QStringLiteral("Usable, %1 warning%2").arg(warnings).arg(warnings > 1 ? "s" : "")
-                                                                          : QStringLiteral("No problems found"));
-    verdict_->setStyleSheet(QStringLiteral("color: %1").arg(blocked ? "#e5534b" : warnings ? "#d4a72c" : Theme::current().green.name()));
-    QString h;
-    for (const Finding &x : analysis_.findings)
-        h += QStringLiteral("<p style='margin:0 0 6px 0'><b style='color:%1'>%2:</b> %3<br><span style='color:#4493f8'>What to do:</span> %4</p>")
-                 .arg(levelColour(x.level), levelName(x.level), x.text.toHtmlEscaped(), x.advice.toHtmlEscaped());
-    if (analysis_.findings.isEmpty()) h = QStringLiteral("<p>No findings.</p>");
-    findings_->setHtml(h);
+    const Assessment &q = analysis_.assessment;
 
     // the results table of the mode
     const QStringList tgaHead{QStringLiteral("Step"), QStringLiteral("Onset (°C)"), QStringLiteral("DTG peak (°C)"), QStringLiteral("Endset (°C)"),
-                              QStringLiteral("Mass loss (%)"), QStringLiteral("Residue (%)"), QStringLiteral("Atmosphere")};
-    const QStringList dscHead{QStringLiteral("Event"), QStringLiteral("Segment"), QStringLiteral("Onset (°C)"), QStringLiteral("Peak / midpoint (°C)"),
-                              QStringLiteral("Endset (°C)"), QStringLiteral("ΔH (J/g) / ΔCp (J/(g·K))"), QStringLiteral("Type")};
+                              QStringLiteral("Loss (%)"), QStringLiteral("Residue (%)"), QStringLiteral("Gas"), QStringLiteral("Before you use it")};
+    const QStringList dscHead{QStringLiteral("Event"), QStringLiteral("Segment"), QStringLiteral("Onset (°C)"), QStringLiteral("Peak (°C)"),
+                              QStringLiteral("Endset (°C)"), QStringLiteral("ΔH (J/g)"), QStringLiteral("Type"), QStringLiteral("Before you use it")};
+    const QVector<int> tgaWhat{0, Mark::Temps, Mark::Temps, Mark::Temps, Mark::Loss, Mark::Residue, 0},
+        dscWhat{0, 0, Mark::Temps, Mark::Temps, Mark::Temps, Mark::Heat, Mark::Direction};
     results_->setHorizontalHeaderLabels(dsc ? dscHead : tgaHead);
+    results_->horizontalHeaderItem(7)->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     if (blocked) return;
     if (!dsc && analysis_.tga.ok) {
         const TgaResult &r = analysis_.tga;
         results_->setRowCount(r.steps.size() + 1 + r.holds.size());
         for (int k = 0; k < r.steps.size(); ++k) {
             const Step &s = r.steps[k];
-            setRow(results_, k, {QString::number(k + 1) + (s.overlapsPrevious ? QStringLiteral(" (overlaps)") : QString()), f(s.onset, 1), f(s.peakT, 1),
+            setRow(results_, k, {QString::number(k + 1), f(s.onset, 1), f(s.peakT, 1),
                                  f(s.endset, 1), f(s.lossPct, 2), f(s.residuePct, 2), atmosphereName(s.atmosphere)});
+            setMarks(results_, k, q.at(Mark::Step, k), tgaWhat);
         }
         setRow(results_, r.steps.size(), {QStringLiteral("Residue at %1 °C").arg(run_.temp[run_.segments[r.segment].end - 1], 0, 'f', 0), QString(), QString(),
                                           QString(), QString(), f(r.residuePct, 2), QString()});
+        setMarks(results_, r.steps.size(), q.at(Mark::RampResidue, 0), tgaWhat);
         const QString none = QStringLiteral("–");
         for (int k = 0; k < r.holds.size(); ++k) {
             const HoldLoss &h = r.holds[k];
             setRow(results_, r.steps.size() + 1 + k, {QStringLiteral("Hold at %1 °C").arg(h.temp, 0, 'f', 0), none, none, none, f(h.lossPct, 2),
                                                       f(h.residuePct, 2), atmosphereName(h.atmosphere)});
+            setMarks(results_, r.steps.size() + 1 + k, q.at(Mark::Hold, k), tgaWhat);
         }
         smoothing_->setText(r.smoothing());
     } else if (dsc) {
@@ -499,16 +545,110 @@ void MainWindow::refresh() {
         for (int k = 0; k < analysis_.peaks.size(); ++k) {
             const DscPeak &p = analysis_.peaks[k];
             if (!p.ok) continue;
-            setRow(results_, row++, {QStringLiteral("Peak %1").arg(k + 1), segmentTypeName(run_.segments[p.window.segment].type), f(p.onset, 1), f(p.peakT, 1),
+            setRow(results_, row, {QStringLiteral("Peak %1").arg(k + 1), segmentTypeName(run_.segments[p.window.segment].type), f(p.onset, 1), f(p.peakT, 1),
                                      f(p.endset, 1), f(p.enthalpy, 1), p.endothermic ? QStringLiteral("endothermic") : QStringLiteral("exothermic")});
+            setMarks(results_, row++, q.at(Mark::Peak, k), dscWhat);
         }
-        for (const GlassTransition &g : analysis_.glass) {
+        for (int k = 0; k < analysis_.glass.size(); ++k) {
+            const GlassTransition &g = analysis_.glass[k];
             if (!g.ok) continue;
-            setRow(results_, row++, {QStringLiteral("Glass transition"), segmentTypeName(run_.segments[g.window.segment].type), f(g.onset, 1), f(g.midpoint, 1),
-                                     f(g.endset, 1), f(g.deltaCp, 3), QStringLiteral("step")});
+            setRow(results_, row, {QStringLiteral("Glass transition"), segmentTypeName(run_.segments[g.window.segment].type), f(g.onset, 1), f(g.midpoint, 1),
+                                     f(g.endset, 1), QStringLiteral("ΔCp %1 J/(g·K)").arg(f(g.deltaCp, 3)), QStringLiteral("midpoint")});
+            setMarks(results_, row++, q.at(Mark::Glass, k), dscWhat);
         }
         results_->setRowCount(row);
     }
+    QTimer::singleShot(0, this, &MainWindow::fitResults);   // when the columns have their widths
+}
+
+// the table as high as its rows (up to half of the space), the plot gets the rest
+void MainWindow::fitResults() {
+    results_->resizeRowsToContents();
+    int h = results_->horizontalHeader()->height() + 2 * results_->frameWidth() + 4;
+    for (int k = 0; k < results_->rowCount(); ++k) h += results_->rowHeight(k);
+    const int all = split_->height() - split_->handleWidth();
+    if (all > 100) h = std::clamp(h, 60, std::max(60, all / 2)), split_->setSizes({all - h, h});
+}
+
+void MainWindow::updateAnswers() {
+    const bool dsc = modes_->currentRow() == 1, on = run_.size() > 0 && analysed_ && !simulating_;
+    const Assessment &a = analysis_.assessment;
+    const QString link = Theme::current().accent.name();
+    QVector<const Answer *> show;
+    if (on)
+        for (const Answer &x : a.answers) if (x.dsc == dsc) show << &x;
+    for (int k = 0; k < 3; ++k) {
+        answerBox_[k]->setVisible(k < show.size());
+        if (k >= show.size()) continue;
+        const Answer &x = *show[k];
+        const QString col = levelColour(x.level).name();
+        answerBox_[k]->setStyleSheet(QStringLiteral("QFrame#answer { border: 0; border-left: 4px solid %1; }").arg(col));
+        answerName_[k]->setText(x.name.toUpper());
+        answerWord_[k]->setText(answerWords(x.level));
+        answerWord_[k]->setStyleSheet(QStringLiteral("color: %1; font-size: 19px; font-weight: 700").arg(col));
+        answerText_[k]->setText(keep(x.text));
+        answerText_[k]->setStyleSheet(QStringLiteral("font-size: 14px"));
+        answerTodo_[k]->setText(keep(x.todo));
+        answerTodo_[k]->setStyleSheet(QStringLiteral("color: %1; font-size: 14px").arg(link));
+        answerTodo_[k]->setVisible(!x.todo.isEmpty());
+    }
+    checked_->setVisible(!show.isEmpty());
+    checked_->setText(QStringLiteral("<span style='color:%1'>").arg(Theme::current().muted.name()) + (dsc ? a.checkedDsc : a.checkedTga).toHtmlEscaped() +
+                      QStringLiteral("</span> <a href='details' style='color:%1'>Details</a>").arg(link));
+    checked_->setStyleSheet(QStringLiteral("font-size: 13px"));
+    if (details_ && details_->isVisible()) {
+        if (on) showDetails();
+        else details_->hide();
+    }
+}
+
+void MainWindow::showDetails() {
+    if (!details_) {
+        details_ = new QDialog(this);
+        details_->setObjectName(QStringLiteral("details"));
+        details_->resize(860, 720);
+        auto *l = new QVBoxLayout(details_);
+        detailsText_ = new QTextBrowser(details_);
+        detailsText_->setFrameShape(QFrame::NoFrame);
+        l->addWidget(detailsText_);
+        auto *bb = new QDialogButtonBox(QDialogButtonBox::Close, details_);
+        connect(bb, &QDialogButtonBox::rejected, details_, &QDialog::hide);
+        l->addWidget(bb);
+    }
+    const Assessment &a = analysis_.assessment;
+    const QString grey = Theme::current().muted.name(), rule = Theme::current().border.name(), blue = Theme::current().accent.name();
+    auto coloured = [](const QString &t, const QString &c) { return QStringLiteral("<span style='color:") + c + QStringLiteral("'>") + t.toHtmlEscaped() + QStringLiteral("</span>"); };
+    auto cell = [&](const QString &inside, bool right) {   // joined, never arg() over arg(): a text from a file may hold "%1"
+        return QStringLiteral("<td valign='top' align='") + (right ? QStringLiteral("right") : QStringLiteral("left")) + QStringLiteral("' style='padding:5px 14px 5px 0; border-bottom:1px solid ") + rule +
+               QStringLiteral("'>") + inside + QStringLiteral("</td>");
+    };
+    const QString open = QStringLiteral("<table width='100%' cellspacing='0' cellpadding='0' style='border-collapse:collapse'>");
+    bool both = false;
+    for (const Answer &x : a.answers) both |= x.dsc != a.answers.first().dsc;
+    QString h = QStringLiteral("<h2>") + (run_.name.isEmpty() ? QStringLiteral("Details") : run_.name.toHtmlEscaped()) + QStringLiteral("</h2>") + open;
+    for (const Answer &x : a.answers)
+        h += QStringLiteral("<tr>") + cell((both ? (x.dsc ? QStringLiteral("DSC, ") : QStringLiteral("TGA, ")) + x.name.toLower() : x.name), false) +
+             cell(QStringLiteral("<b>") + coloured(answerWords(x.level), levelColour(x.level).name()).replace(QLatin1String("Can be"), QLatin1String("Can&nbsp;be")) + QStringLiteral("</b>"), false) +
+             cell(x.text.toHtmlEscaped() + (x.todo.isEmpty() ? QString() : QStringLiteral("<br>") + coloured(x.todo, blue)), false) + QStringLiteral("</tr>");
+    h += QStringLiteral("</table>");
+    int k = 0;
+    for (const Part &p : a.details) {
+        h += QStringLiteral("<h3 style='margin-top:20px; margin-bottom:2px'>%1&nbsp; ").arg(++k) + p.title.toHtmlEscaped() + QStringLiteral("</h3>");
+        if (!p.intro.isEmpty()) h += QStringLiteral("<p style='margin:0 0 6px 0'>") + coloured(p.intro, grey) + QStringLiteral("</p>");
+        h += open + QStringLiteral("<tr>");
+        for (const Cell &c : p.heads) h += cell(coloured(c.text, grey), c.right);
+        h += QStringLiteral("</tr>");
+        for (const auto &r : p.rows) {
+            h += QStringLiteral("<tr>");
+            for (const Cell &c : r) h += cell(c.level == Level::Ok ? c.text.toHtmlEscaped() : coloured(c.text, levelColour(c.level).name()), c.right);
+            h += QStringLiteral("</tr>");
+        }
+        h += QStringLiteral("</table>");
+    }
+    details_->setWindowTitle(QStringLiteral("Details"));
+    detailsText_->setHtml(h);
+    details_->show();
+    details_->raise();
 }
 
 void MainWindow::plotTga() {
@@ -541,7 +681,7 @@ void MainWindow::plotTga() {
             for (int k = 0; k < r.steps.size(); ++k) {
                 const Step &s = r.steps[k];
                 pk.pts << QPointF(s.peakT, s.dtgPeak);
-                pk.text << QStringLiteral("%1: −%2 %").arg(k + 1).arg(s.lossPct, 0, 'f', 2);
+                pk.text << QStringLiteral("%1: −%2 %").arg(k + 1).arg(s.lossPct, 0, 'f', 2) + (has(analysis_.assessment, Mark::Step, k, Mark::Loss) ? QStringLiteral(", check") : QString());
                 for (double x : {s.onset, s.endset})
                     if (std::isfinite(x)) {
                         const double y = valueAt(run_.temp, r.massPct, x, g.begin, g.end);
@@ -594,7 +734,7 @@ void MainWindow::plotDsc() {
             for (int i = p.i0; i <= p.i1; ++i) b.pts << QPointF(run_.temp[i], p.baseline[i - p.i0]);
             ss << b;
             pk.pts << QPointF(p.peakT, y[p.ip]);
-            pk.text << QStringLiteral("%1: %2 J/g").arg(k + 1).arg(f(p.enthalpy, 1));
+            pk.text << QStringLiteral("%1: %2 J/g").arg(k + 1).arg(f(p.enthalpy, 1)) + (has(analysis_.assessment, Mark::Peak, k, Mark::Heat | Mark::Direction) ? QStringLiteral(", check") : QString());
         }
         Plot::Series tg;
         tg.markers = true, tg.ring = true, tg.color = t.green, tg.size = 6, tg.label = QStringLiteral("Glass transition");
@@ -758,10 +898,15 @@ void MainWindow::about() {
                        QStringLiteral("<h3>LibreThermal %1</h3><p>Thermogravimetry (TGA, DTG) and differential scanning calorimetry (DSC): "
                                       "analysis only, no instrument control.</p>"
                                       "<p>Reads text exports, TA Instruments Q series files, TRIOS files (.tri and .xls) of a TGA and its own run files; reports mass-loss steps, DSC peaks, enthalpies and glass "
-                                      "transitions, with a plain verdict and what to do.</p>"
+                                      "transitions, and says which of them can be reported and what to do about the others.</p>"
                                       "<p>Tested with: synthetic and simulated runs, and two files of a TA Instruments SDT Q600 and one of a TGA5500.</p>"
                                       "<p>C. André Ohlin, Umeå University</p><p>MIT licence · github.com/ohlincha/librethermal</p>")
                            .arg(QStringLiteral(LIBRETHERMAL_VERSION)));
+}
+
+void MainWindow::resizeEvent(QResizeEvent *e) {
+    QMainWindow::resizeEvent(e);
+    QTimer::singleShot(0, this, &MainWindow::fitResults);
 }
 
 void MainWindow::changeEvent(QEvent *e) {

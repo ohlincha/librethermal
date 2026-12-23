@@ -23,6 +23,7 @@ Analysis analyse(const Run &run, Settings *s, bool followFile) {
     }
     // Stop findings first, then warnings, then notes
     std::stable_sort(a.findings.begin(), a.findings.end(), [](const Finding &x, const Finding &y) { return x.level > y.level; });
+    a.assessment = assess(run, a.tga, a.peaks, a.glass, a.findings, s->tga, s->dsc);
     return a;
 }
 
@@ -46,6 +47,11 @@ QString reportText(const Run &run, const Settings &s, const Analysis &a) {
         if (std::isfinite(g.rate) && g.type != SegmentType::Isothermal) t << ", " << num(g.rate, 2) << " K/min";
         t << ", atmosphere " << atmosphereName(g.atmosphere) << "\n";
     }
+    const Assessment &q = a.assessment;
+    t << "\n" << answersText(q);
+    auto marks = [&](Mark::Row row, int k) {   // under the number they concern
+        for (const Mark *m : q.at(row, k)) t << "    " << markText(*m) << "\n";
+    };
     const bool blocked = blocks(a.findings);
     if (run.hasMass() && a.tga.ok) {
         const TgaResult &r = a.tga;
@@ -58,37 +64,37 @@ QString reportText(const Run &run, const Settings &s, const Analysis &a) {
                 t << "Step " << k + 1 << ": onset " << num(st.onset, 1) << " °C, DTG peak " << num(st.peakT, 1) << " °C, endset "
                   << num(st.endset, 1) << " °C, mass loss " << num(st.lossPct, 2) << " %, residue " << num(st.residuePct, 2)
                   << " % (" << atmosphereName(st.atmosphere) << ")\n";
+                marks(Mark::Step, k);
             }
             t << "Residue at " << num(run.temp[run.segments[r.segment].end - 1], 0) << " °C: " << num(r.residuePct, 2) << " %\n";
-            for (const HoldLoss &h : r.holds)
+            marks(Mark::RampResidue, 0);
+            for (int k = 0; k < r.holds.size(); ++k) {
+                const HoldLoss &h = r.holds[k];
                 t << "Hold at " << num(h.temp, 0) << " °C: onset –, DTG peak –, endset –, mass loss " << num(h.lossPct, 2) << " %, residue "
                   << num(h.residuePct, 2) << " % (" << atmosphereName(h.atmosphere) << ")\n";
+                marks(Mark::Hold, k);
+            }
         }
     }
     if (run.hasHeatFlow() && !blocked) {
         t << "\nDSC (exo " << (s.dsc.exoUp ? "up" : "down") << ", " << baselineName(s.dsc.baseline) << " baseline)\n";
-        for (const DscPeak &p : a.peaks) {
+        for (int k = 0; k < a.peaks.size(); ++k) {
+            const DscPeak &p = a.peaks[k];
             if (!p.ok) continue;
             t << "Peak, segment " << p.window.segment + 1 << " (" << segmentTypeName(run.segments[p.window.segment].type) << "): "
               << (p.endothermic ? "endothermic" : "exothermic") << ", onset " << num(p.onset, 1) << " °C, peak " << num(p.peakT, 1)
               << " °C, endset " << num(p.endset, 1) << " °C, ΔH " << num(p.enthalpy, 1) << " J/g\n";
+            marks(Mark::Peak, k);
         }
-        for (const GlassTransition &g : a.glass) {
+        for (int k = 0; k < a.glass.size(); ++k) {
+            const GlassTransition &g = a.glass[k];
             if (!g.ok) continue;
             t << "Glass transition: onset " << num(g.onset, 1) << " °C, midpoint " << num(g.midpoint, 1) << " °C, endset "
               << num(g.endset, 1) << " °C, ΔCp " << num(g.deltaCp, 3) << " J/(g K)\n";
+            marks(Mark::Glass, k);
         }
     }
-    t << "\nFindings:\n";
-    if (a.findings.isEmpty()) t << "  none\n";
-    for (const Finding &f : a.findings) {
-        t << "  " << levelName(f.level) << ": " << f.text << "\n";
-        if (!f.advice.isEmpty()) t << "    What to do: " << f.advice << "\n";
-    }
-    if (!run.notes.isEmpty()) {
-        t << "\nReader notes:\n";
-        for (const QString &n : run.notes) t << "  " << n << "\n";
-    }
+    t << detailsText(q);
     return out;
 }
 

@@ -29,10 +29,11 @@ program per kind of instrument), with one reader per vendor's files. C++17/Qt6 l
   transition (midpoint, ΔCp); heating/cooling segments separate.
 - Separator checks: melting onset and peak (PE ~ 130 °C, PP ~ 160 °C; references verified before use).
 
-## Checks (as in the other programs: Note / Warning / Stop, a Stop blocks the result)
-- Mass drift before the first step, buoyancy not corrected (blank run missing), sample mass too small, heating
-  rate not constant, step overlap (onset of one inside another), noise in DTG higher than the step.
-- Plain verdict + what to do (e.g. "Run a blank crucible with the same programme and subtract it").
+## Checks and answers
+- src/core/checks: the findings (Note / Warning / Stop; a Stop blocks the result), kept in the run file.
+- src/core/assess: what is shown. At most three answers per analysis, marks at the numbers, tables for Details; the same
+  words in the window, report, CLI and run file (`results.assessment`). A fault marks a number from 10 % of its value on
+  (`kMatters`); the effect of a missing blank is estimated for the run (`blankShiftMg`).
 
 ## Standards (general principles; the programme follows their definitions)
 - ISO 11358-1:2022, Plastics — Thermogravimetry (TG) of polymers — Part 1: General principles.

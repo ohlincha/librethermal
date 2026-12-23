@@ -6,12 +6,14 @@
 
 class Plot;
 class QComboBox;
+class QDialog;
 class QDoubleSpinBox;
 class QFrame;
 class QLabel;
 class QLineEdit;
 class QListWidget;
 class QPushButton;
+class QSplitter;
 class QStackedWidget;
 class QTableWidget;
 class QTextBrowser;
@@ -22,12 +24,14 @@ class MainWindow : public QMainWindow {
 public:
     MainWindow();
     void openFile(const QString &path);
+    void showDetails();            // the tables behind the answers
     void showExample(int which);   // 0: TGA in air, 1: TGA inert, 2: DSC; at once, no replay
 
 protected:
     void dragEnterEvent(QDragEnterEvent *e) override;
     void dropEvent(QDropEvent *e) override;
     void changeEvent(QEvent *e) override;
+    void resizeEvent(QResizeEvent *e) override;
 
 private:
     // followFile: take the DSC sign convention from the file (a fresh export), not for our own saved runs
@@ -35,7 +39,7 @@ private:
     void fromWidgets();      // the widgets into run_ / settings_
     void toWidgets();        // settings_ / run_ into the widgets
     void analyse();
-    void refresh();          // plot, table, verdict from analysis_
+    void refresh();          // plot, table, answers from analysis_
     void plotTga();
     void plotDsc();
     void fillSegments();
@@ -43,6 +47,8 @@ private:
     void stopSimulation();
     void simulationTick();
     void clearAll();
+    void fitResults();
+    void updateAnswers();    // the answers of the mode at the right
     void updateEnabled();
     void saveRun();
     void saveReport();
@@ -67,8 +73,12 @@ private:
     QLineEdit *name_ = nullptr;
     QTableWidget *segments_ = nullptr, *results_ = nullptr;
     Plot *plot_ = nullptr;
-    QLabel *verdict_ = nullptr, *status_ = nullptr, *smoothing_ = nullptr, *tgEmpty_ = nullptr;
-    QTextBrowser *findings_ = nullptr;
+    QFrame *answerBox_[3] = {};
+    QLabel *answerName_[3] = {}, *answerWord_[3] = {}, *answerText_[3] = {}, *answerTodo_[3] = {};
+    QLabel *checked_ = nullptr, *status_ = nullptr, *smoothing_ = nullptr, *tgEmpty_ = nullptr;
+    QDialog *details_ = nullptr;
+    QTextBrowser *detailsText_ = nullptr;
     QFrame *left_ = nullptr;
+    QSplitter *split_ = nullptr;
     QAction *open_ = nullptr, *save_ = nullptr, *report_ = nullptr;
 };

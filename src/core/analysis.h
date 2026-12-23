@@ -1,6 +1,6 @@
 #pragma once
 // One run's whole analysis: TGA steps, DSC peaks and glass transitions, and the checks, from one set of settings.
-#include "core/checks.h"
+#include "core/assess.h"
 
 namespace thermal {
 
@@ -17,6 +17,7 @@ struct Analysis {
     QVector<DscPeak> peaks;
     QVector<GlassTransition> glass;
     Findings findings;
+    Assessment assessment;   // what the window and the report show: answers, marks at the numbers, Details
 };
 
 // Analyses the run. With autoPeaks the suggested windows are written into settings->peakWindows.

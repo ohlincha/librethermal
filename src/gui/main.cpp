@@ -2,6 +2,7 @@
 //   LIBRETHERMAL_EXAMPLE=tga|inert|dsc   show a simulated run at once
 //   LIBRETHERMAL_SIMULATE=1              start the simulator
 //   LIBRETHERMAL_MODE=0|1                TGA steps / DSC peaks
+//   LIBRETHERMAL_DETAILS=1               open Details; LIBRETHERMAL_SHOT then shows that page
 //   LIBRETHERMAL_SHOT=out.png[,SECONDS]  save a screenshot of the window and quit
 #include "app/theme.h"
 #include "gui/mainwindow.h"
@@ -32,10 +33,12 @@ int main(int argc, char **argv) {
         if (auto *b = w.findChild<QPushButton *>(QStringLiteral("measure"))) b->click();
     if (qEnvironmentVariableIsSet("LIBRETHERMAL_MODE"))
         if (auto *m = w.findChild<QListWidget *>()) m->setCurrentRow(qEnvironmentVariableIntValue("LIBRETHERMAL_MODE"));
+    if (qEnvironmentVariableIsSet("LIBRETHERMAL_DETAILS")) QTimer::singleShot(300, &w, &MainWindow::showDetails);
     const QString shot = qEnvironmentVariable("LIBRETHERMAL_SHOT");
     if (!shot.isEmpty()) {
         QTimer::singleShot(int(1000 * (shot.section(',', 1, 1).isEmpty() ? 2 : shot.section(',', 1, 1).toDouble())), &w, [&w, shot] {
-            w.grab().save(shot.section(',', 0, 0));
+            QWidget *d = w.findChild<QWidget *>(QStringLiteral("details"));
+            (d && d->isVisible() ? d : &w)->grab().save(shot.section(',', 0, 0));
             QApplication::quit();
         });
     }

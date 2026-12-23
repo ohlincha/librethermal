@@ -12,13 +12,17 @@
 <p><b>Onset</b> and <b>endset</b>: the tangents at the steepest points of the leading and trailing edges, extrapolated to the baseline. <b>Peak</b>: the largest distance from the baseline. <b>Enthalpy</b>: the area between signal and baseline over time, in J/g [3].</p>
 <p><b>Glass transition</b>: straight lines are fitted to the first and last fifth of the chosen window; the onset and endset are where the tangent at the steepest point crosses them; the midpoint is where the curve lies halfway between the two lines; ΔCp is the step height there divided by the heating rate.</p>
 <h3>Checks</h3>
+<p>A number is marked, and named in the answer, when the fault can change it by 10 % or more of its value. Smaller effects are listed in Details only.</p>
 <ul>
-<li>Sample mass below a set limit (TGA 5 mg, DSC 2 mg by default: settings, not standards' limits).</li>
-<li>Heating rate not constant: more than 5 % of a segment's points differ from its mean rate by more than 10 % (rate over about one minute).</li>
-<li>No blank (buoyancy) correction stated or applied.</li>
-<li>Mass drift before the first step above a set limit (0.3 % by default).</li>
-<li>Mass loss in a hold after a change from inert gas to air.</li>
-<li>Overlapping steps; a DTG peak less than 10 times the DTG noise.</li>
+<li><b>Blank</b> not stated or not subtracted: on heating, crucible and sample seem to gain mass because the gas around them gets lighter. The effect is estimated for a displaced volume of 0.05 cm³ (about 0.2 g of alumina, an assumption) in N2 or air: about 0.04 mg from 30 to 700 °C. It matters for small samples, small losses and small residues.</li>
+<li><b>Overlapping steps:</b> the loss is split at the DTG minimum. The DTG there times the gap between the two steps can belong to either; their sum is not affected.</li>
+<li><b>A step that began before the ramp:</b> its DTG peak lies in the first half DTG window of the ramp. Its temperatures are then only those of the start of the ramp, and its loss is a lower limit.</li>
+<li><b>Noise:</b> a DTG peak less than 10 times the DTG noise may be noise.</li>
+<li><b>Drift:</b> a mass change before the first step above a set limit (0.3 % by default).</li>
+<li><b>Hold after the ramp:</b> a mass loss after a change from inert gas to air is mostly C, unless it is too small (0.02 mg).</li>
+<li><b>Heating rate:</b> marked where the rate at a step or peak (over about one minute) differs from the mean of the segment by more than 10 %.</li>
+<li><b>Sample mass:</b> below a set limit (TGA 5 mg, DSC 2 mg by default: settings, not standards' limits) it stands in Details. In DSC a weighing error of 0.02 mg (assumed) is marked when it changes the enthalpy by 5 % or more.</li>
+<li><b>Sign and unit</b> of the heat flow: stated in the file, and as set.</li>
 </ul>
 <h3>References</h3>
 <ol>

@@ -1,4 +1,5 @@
-// Checks on runs and results: each finding is a plain verdict and what to do about it.
+// Checks on runs and results: each finding is a plain verdict and what to do about it. The window and the report do not list
+// them: core/assess.h turns them into answers and marks. The run file uses the list, too.
 // Stop findings block a result: the program shows no number while one stands.
 // The thresholds are settings (TgaSettings, DscSettings) or stated here with the reason for each.
 #pragma once
@@ -12,6 +13,7 @@ struct Finding {
     enum Level { Note, Warning, Stop } level = Note;
     QString text;     // what is wrong, in one or two sentences
     QString advice;   // what to do
+    QString topic;    // what it is about ("blank", "drift", ...): core/assess.h places it by this
 };
 
 using Findings = QVector<Finding>;
@@ -31,6 +33,9 @@ constexpr double kGasChangePct = 1;      // used when the mass in mg is not know
 constexpr double kEarlyLossPct = 0.1;
 // below this, organic matter may be left after the inert ramp, not only carbon
 constexpr double kOrganicsGoneC = 500;
+
+// The local heating rate (K/min, over about one minute) at each point of segment k; NaN near its ends. Empty: no time, a hold or too short.
+QVector<double> localRates(const Run &run, int k);
 
 // The run itself: sample mass, temperature programme, atmosphere stated.
 Findings checkRun(const Run &run, double minSampleMg);

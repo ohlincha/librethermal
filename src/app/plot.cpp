@@ -454,7 +454,9 @@ void Plot::paintEvent(QPaintEvent *) {
             const QPointF q = s.pts[i];
             if (!usable(q, s.rightAxis) || s.text[i].isEmpty()) continue;
             p.setPen(fg);
-            p.drawText(QPointF(px(q.x()) + 10, py(q.y(), s.rightAxis) + 18), s.text[i]);
+            const double yText = py(q.y(), s.rightAxis);   // at the bottom above the point: a legend may lie there
+            const double w = p.fontMetrics().horizontalAdvance(s.text[i]), xText = px(q.x()) + 10 + w > area().right() ? px(q.x()) - 10 - w : px(q.x()) + 10;
+            p.drawText(QPointF(xText, yText > area().bottom() - 45 ? yText - 12 : yText + 18), s.text[i]);
         }
         const bool asPoints = !s.markers && s.line && showPoints();   // Settings ▸ Show measured points
         if (!s.markers && !asPoints) continue;

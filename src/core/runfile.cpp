@@ -84,6 +84,7 @@ QByteArray runToJson(const Run &run, const Settings &s, const Analysis &a) {
     for (const Finding &f : a.findings)
         findings.append(QJsonObject{{"level", levelName(f.level)}, {"text", f.text}, {"advice", f.advice}});
     QJsonObject results{{"steps", steps}, {"holds", holds}, {"peaks", peaks}, {"glassTransitions", glass}, {"findings", findings}};
+    results["assessment"] = toJson(a.assessment);   // the answers and marks as in the window and the report
     if (a.tga.ok)
         results["tga"] = QJsonObject{{"residue_pct", numv(a.tga.residuePct)}, {"dtg", a.tga.smoothing()},
                                      {"referenceMass", numv(a.tga.refMass)}};

@@ -1,8 +1,8 @@
 # LibreThermal
 
 **Thermogravimetry (TGA, DTG) and differential scanning calorimetry (DSC), analysis only.** It controls no
-instrument. It reads exported runs and reports mass-loss steps, DSC peaks, enthalpies and glass transitions, each
-run with a plain verdict and what to do.
+instrument. It reads exported runs and reports mass-loss steps, DSC peaks, enthalpies and glass transitions, and
+says which numbers can be reported and what to do about the others.
 
 **Latest release: [0.1.1](https://github.com/ohlincha/librethermal/releases/latest)**. Tested on synthetic and simulated runs; the reader below (not in 0.1.1 yet) also on two files of a TA Instruments SDT Q600.
 
@@ -28,9 +28,10 @@ The screenshot shows the simulator's TGA of an LFP cathode coating in air (illus
   mass loss of a later hold, e.g. carbon burnt in air; the atmosphere of each segment.
 - **DSC:** peaks found per heating and cooling segment, a linear or sigmoidal baseline, onset, peak, endset and
   enthalpy (J/g); glass transitions (onset, midpoint, endset, ΔCp) in a chosen window.
-- **Checks** (Note / Warning / Not reportable): sample mass small, heating rate not constant, blank (buoyancy)
-  correction not stated, drift before the first step, overlapping steps, DTG noise close to a step, sign convention
-  not stated.
+- **Answers:** mass losses and temperatures (TGA), heat and temperatures (DSC): can be reported, check first or do
+  not report, each with its reason and remedy. The step, residue or peak concerned is marked in the table; Details has
+  the figures behind it. Checked: noise, overlapping steps, drift, the effect of a missing blank, heating rate, sign,
+  unit, sample mass.
 
 The methods and references are in Help ▸ Methods and references.
 
