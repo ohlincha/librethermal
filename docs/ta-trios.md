@@ -58,12 +58,14 @@ Header texts used: `instrumenttype`, `samplename`, `rundate`, `proceduresegments
 Another version of any part, a length that does not fit, a file that is shorter or longer than its header says, a
 number of names that differs from the number of signals, signals of different length, time that goes back or does not
 begin at the start of the step, values that are not numbers, a ramp of up to 50 °C/min whose measured rate is more than 20 % off
-or that ends more than 100 °C beyond its target
-and its start, or 273 ± 20 °C above its target (the unit would not be °C), two signals named time, temperature or weight, a first weight more than a factor 2 from the
+(cooling may be slower), a ramp that ends more than 100 °C beyond its target and its start, a ramp that ends 273 ± 10 °C
+above its target when no other ramp confirms °C, two signals named time, temperature or weight, a weight above 2 g, a first weight more than a factor 2 from the
 stated sample mass, a file without weight. **DSC files are refused**: the unit and sign of their heat flow have not been
 seen. A heat flow next to a weight is left out, with a note.
 
-If no ramp ends within 20 °C of its target, the file is read with a note that the unit °C could not be checked.
+The unit °C counts as confirmed when a ramp ends within 20 °C of its target and the run begins below 250 °C; otherwise the
+file is read with a note. Ramps stated in K or °F are converted for these checks (not seen in a file). A first weight above
+200 mg is read with a note.
 
 ## Atmosphere
 

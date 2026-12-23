@@ -16,11 +16,14 @@ constexpr qsizetype kFileTailBytes = 16;  // after the outermost chunk
 constexpr quint32 kMaxHeaderTexts = 1000, kMaxSignals = 64, kMaxSteps = 1000, kMaxProperties = 1000;
 constexpr int kMaxShown = 500;            // characters of a header text that are kept
 constexpr double kKgToMg = 1e6;           // the file names no unit for its arrays; see docs/ta-trios.md
-constexpr double kMinMass = 1e-3, kMaxMass = 1e5;   // mg: outside this the unit is not kg
+constexpr double kMinMass = 1e-3, kMaxMass = 2000;  // mg: outside this the unit is not kg (the balance of a TGA carries about 1 g)
+constexpr double kLargeMass = 200;        // mg: 0.2 mg and more in a file in g would look like this: mentioned
 constexpr double kMassFactor = 2;         // first weight against the stated sample mass: refused beyond this,
 constexpr double kMassTolerance = 0.05;   // mentioned beyond this
 constexpr double kOvershoot = 100;        // °C above the end of a ramp
 constexpr double kReached = 20;           // °C: a ramp that ends this close to its target confirms the unit
+constexpr double kWarmStart = 250;        // °C: a run that begins above this may be one in kelvin from room temperature
+constexpr double kKelvinMatch = 10;       // °C around the difference of 273.15
 constexpr qsizetype kMaxSignalText = 10000, kMaxMethodText = 1000000;   // characters
 constexpr double kRateTolerance = 0.2;    // measured heating rate against the method's
 
@@ -186,6 +189,19 @@ Step readStep(Part s) {
 
 double number(const QString &s) { return QString(s).replace(u',', u'.').toDouble(); }
 
+// a ramp as the method states it, in °C/min and °C
+bool rampOf(const QString &step, double *rate, double *target) {
+    static const QRegularExpression ramp(QStringLiteral(R"(^Ramp\s+([0-9]+(?:[.,][0-9]+)?)\s*(°C|°F|K)/min\s+to\s+(-?[0-9]+(?:[.,][0-9]+)?)\s*(°C|°F|K)$)"),
+                                         QRegularExpression::CaseInsensitiveOption);
+    const auto r = ramp.match(step);
+    if (!r.hasMatch()) return false;
+    const QString rateUnit = r.captured(2).toUpper(), unit = r.captured(4).toUpper();
+    *rate = number(r.captured(1)) / (rateUnit == QStringLiteral("°F") ? 1.8 : 1);
+    const double x = number(r.captured(3));
+    *target = unit == QStringLiteral("K") ? x - 273.15 : unit == QStringLiteral("°F") ? (x - 32) / 1.8 : x;
+    return true;
+}
+
 // the slope of the middle half of a step, K/min
 double middleRate(const Array &t, const Array &T) {
     const quint32 a = t.count / 4, b = t.count - 1 - t.count / 4;
@@ -200,8 +216,9 @@ QStringList gasesNamed(const QStringList &method) {
     for (const QString &s : method) {
         int named = 0;
         for (auto it = channel.globalMatch(s); it.hasNext(); ++named) gases << it.next().captured(1).trimmed();
-        static const QRegularExpression anyChannel(QStringLiteral(R"(\bchannel\b)"), QRegularExpression::CaseInsensitiveOption);
-        if (mention.match(s).hasMatch() && (named == 0 || named != s.count(anyChannel))) gases << QString();
+        // besides those named, another gas or channel without a name
+        static const QRegularExpression other(QStringLiteral(R"(\b(gas|channel)\b)"), QRegularExpression::CaseInsensitiveOption);
+        if (named == 0 ? mention.match(s).hasMatch() : QString(s).remove(channel).contains(other)) gases << QString();
     }
     gases.removeDuplicates();
     return gases;
@@ -281,11 +298,9 @@ bool readTaTrios(const QByteArray &bytes, const QString &name, Run *run, QString
     for (int i : {iTime, iTemp, iMass})   // other names do repeat
         if (names.count(names[i]) > 1) return fail(QStringLiteral("%1 has more than one signal named \"%2\"; which one to use is not known.").arg(name, names[i]));
 
-    static const QRegularExpression ramp(QStringLiteral(R"(^Ramp\s+([0-9]+(?:[.,][0-9]+)?)\s*°C/min\s+to\s+(-?[0-9]+(?:[.,][0-9]+)?)\s*°C$)"),
-                                         QRegularExpression::CaseInsensitiveOption);
     QVector<int> ids;
     double previous = 0;
-    bool unitConfirmed = false;
+    bool unitConfirmed = false, likeKelvin = false;
     for (int k = 0; k < steps.size(); ++k) {
         const Step &s = steps[k];
         const QString which = QStringLiteral("method step %1").arg(k + 1);
@@ -311,29 +326,32 @@ bool readTaTrios(const QByteArray &bytes, const QString &name, Run *run, QString
             ids << k;
         }
         // the file names no units: what it says about the step has to agree with them
-        if (std::isfinite(s.start) && std::abs(t.at(0) - s.start) > 1)
+        const double interval = t.count > 1 ? (t.at(t.count - 1) - t.at(0)) / (t.count - 1) : 0;
+        if (std::isfinite(s.start) && std::abs(t.at(0) - s.start) > std::max(1.0, 1.5 * interval))
             return damaged(QStringLiteral("the time of %1 does not begin at the stated start").arg(which));
-        if (const auto r = ramp.match(s.name); r.hasMatch() && t.count >= 20) {
-            const double stated = number(r.captured(1)), rate = std::abs(middleRate(t, T));
-            // a fast ramp lags behind its programme
-            if (stated > 0 && stated <= 50 && !(std::abs(rate - stated) <= kRateTolerance * stated))
+        if (double stated = 0, target = 0; rampOf(s.name, &stated, &target)) {
+            const double first = T.at(0), last = T.at(t.count - 1), rate = std::abs(middleRate(t, T));
+            const bool cooling = target < first;
+            // a fast ramp lags behind its programme, and a furnace cools slower than stated as it nears room temperature
+            const bool fits = std::abs(rate - stated) <= kRateTolerance * stated || (cooling && rate < stated);
+            if (t.count >= 20 && stated > 0 && stated <= 50 && !fits)
                 return damaged(QStringLiteral("the temperature of %1 changes by %2 °C/min, not by the stated %3").arg(which).arg(rate, 0, 'g', 3).arg(stated, 0, 'g', 3));
-        }
-        if (const auto r = ramp.match(s.name); r.hasMatch()) {   // kelvin would end 273 degrees too high
-            const double target = number(r.captured(2)), over = T.at(t.count - 1) - target;
-            unitConfirmed = unitConfirmed || std::abs(over) <= kReached;
-            // a cooling ramp may be cut short above its target, but hardly by just the difference between the units
-            if (T.at(t.count - 1) > std::max(target, T.at(0)) + kOvershoot || std::abs(over - 273.15) <= kReached) return damaged(QStringLiteral("the temperature of %1 goes far beyond the stated %2 °C").arg(which).arg(target));
+            // kelvin would end 273 degrees too high
+            if (last > std::max(target, first) + kOvershoot) return damaged(QStringLiteral("the temperature of %1 goes far beyond the stated %2 °C").arg(which).arg(target));
+            if (std::abs(last - target) <= kReached && run->temp.first() < kWarmStart) unitConfirmed = true;
+            if (std::abs(last - target - 273.15) <= kKelvinMatch) likeKelvin = true;   // or stopped early: decided below
         }
         if (!(run->sampleMass > 0) && s.sampleMass > 0) run->sampleMass = s.sampleMass * kKgToMg;
     }
     if (run->size() < 5) return fail(QStringLiteral("%1 holds fewer than five measured points.").arg(name));
 
+    if (!unitConfirmed && likeKelvin) return damaged(QStringLiteral("a ramp ends 273 degrees above its stated temperature, as if the unit were kelvin"));
     if (!unitConfirmed)
-        run->notes << QStringLiteral("The file does not name the temperature unit; °C is assumed. No ramp of the method ends at its stated temperature, so this could not be checked.");
+        run->notes << QStringLiteral("The file does not name the temperature unit; °C is assumed. The ramps of the method could not confirm it.");
 
     const double m0 = run->mass.first();
     if (!(m0 >= kMinMass)) return damaged(QStringLiteral("the first weight is %1 mg").arg(m0, 0, 'g', 3));
+    if (m0 > kLargeMass) run->notes << QStringLiteral("The first weight is %1 mg, much for a TGA. The file does not name the unit; kg is assumed.").arg(m0, 0, 'f', 1);
     if (!(run->sampleMass > 0)) {
         run->sampleMass = m0;
         run->notes << QStringLiteral("Sample mass not in the file; the first weight (%1 mg) used.").arg(m0, 0, 'f', 3);

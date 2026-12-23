@@ -991,15 +991,40 @@ void testTrios() {
     // the same as a cooling ramp from 600 to 30 °C
     f = good, f.method = QStringLiteral("Ramp 20,00 °C/min to 30,0000 °C"), f.steps.resize(1), f.steps[0].name = f.method;
     for (float &T : f.steps[0].arrays[1]) T = 630 - T;
-    check(readTaTrios(f.bytes(), "x", &r, &err) && r.segments[0].type == SegmentType::Cooling && r.notes.isEmpty(), "cooling ramp");
+    check(readTaTrios(f.bytes(), "x", &r, &err) && r.segments[0].type == SegmentType::Cooling && r.notes.size() == 1 && r.notes[0].contains("could not confirm"), "cooling ramp from a hot start: unit not checked");
     TriFile g = f;
     for (float &T : g.steps[0].arrays[1]) T += 273.15f;
-    refused(g.bytes(), "beyond", "cooling ramp in kelvin");
+    refused(g.bytes(), "as if the unit were kelvin", "cooling ramp in kelvin");
     for (float &T : f.steps[0].arrays[1]) T += 150;   // stopped early
-    check(readTaTrios(f.bytes(), "x", &r, &err) && r.notes.size() == 1 && r.notes[0].contains("could not be checked"), "no ramp reaches its end: unit not checked");
+    check(readTaTrios(f.bytes(), "x", &r, &err) && r.notes.size() == 1 && r.notes[0].contains("could not confirm"), "no ramp reaches its end: unit not checked");
+    f = good, f.steps[1].name = QStringLiteral("Ramp 20,00 °C/min to 30,0000 °C");   // after a ramp that confirms the unit
+    for (int i = 0; i < f.steps[1].arrays[1].size(); ++i) f.steps[1].arrays[1][i] = float(303.15 + 297 * std::exp(-i / 30.0));   // slows, stopped at 303 °C
+    check(readTaTrios(f.bytes(), "x", &r, &err) && r.notes.isEmpty() && r.segments[1].type == SegmentType::Cooling, "slow cooling, stopped early");
+    f = good, f.steps[0].name = QStringLiteral("Ramp 20,00 K/min to 873,15 K");
+    check(readTaTrios(f.bytes(), "x", &r, &err) && r.notes.isEmpty(), "ramp stated in kelvin");
+    f = good, f.steps[0].name = QStringLiteral("Ramp 36,00 °F/min to 1112,0 °F");
+    check(readTaTrios(f.bytes(), "x", &r, &err) && r.notes.isEmpty(), "ramp stated in fahrenheit");
+    f = good, f.steps[1].start -= 5;
+    refused(f.bytes(), "stated start", "start 5 s off, a point each second");
+    f = good;   // a point every 5 s, the first one 4.5 s after the start of the step
+    for (QVector<float> &v : f.steps[0].arrays) {
+        QVector<float> few;
+        for (int i = 4; i < v.size(); i += 5) few << v[i];
+        v = few;
+    }
+    f.steps[0].start = 0;
+    check(readTaTrios(f.bytes(), "x", &r, &err) && r.notes.isEmpty(), "slow sampling");
+    f = good, f.sampleMass *= 1000;   // all weights in g
+    for (TriFile::S &s : f.steps) for (float &m : s.arrays[2]) m *= 1000;
+    refused(f.bytes(), "impossible weight", "10 mg in g");
+    f = good, f.sampleMass *= 50;
+    for (TriFile::S &s : f.steps) for (float &m : s.arrays[2]) m *= 50;
+    check(readTaTrios(f.bytes(), "x", &r, &err) && r.notes.size() == 1 && r.notes[0].contains("kg is assumed"), "500 mg: said");
+    f = good, f.method.replace("Channel A (N2)", "Gas 2");
+    check(readTaTrios(f.bytes(), "x", &r, &err) && r.segments[0].atmosphere == Atmosphere::Unknown, "a named and an unnamed gas: not stated");
     f = good, f.method.replace("(N2)", "(5% H2 in N2)");
     check(readTaTrios(f.bytes(), "x", &r, &err) && r.segments[0].atmosphere == Atmosphere::Unknown && r.purgeGas == "5% H2 in N2", "hydrogen in nitrogen is not inert");
-    check(atmosphereFromName("N2") == Atmosphere::Inert && atmosphereFromName("20% O2 in N2") == Atmosphere::Air && atmosphereFromName("CO2") == Atmosphere::Unknown, "gas names");
+    check(atmosphereFromName("N2") == Atmosphere::Inert && atmosphereFromName("20% O2 in N2") == Atmosphere::Air && atmosphereFromName("CO2") == Atmosphere::Unknown && atmosphereFromName("5% CO in N2") == Atmosphere::Unknown && atmosphereFromName("Nitrogen (Linde Co.)") == Atmosphere::Inert && atmosphereFromName("N2, CO2-free") == Atmosphere::Inert, "gas names");
     f = good, f.sampleMass = 10e-3;
     refused(f.bytes(), "sample mass", "weight against the sample mass");
     f = good, f.steps = {good.steps[2]};

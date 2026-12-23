@@ -35,9 +35,9 @@ Atmosphere atmosphereFromName(const QString &s0) {
     static const QRegularExpression air(QStringLiteral(R"(\b(air|luft|oxygen|o2|synthetic air|synth\. air|oxidi[sz]ing)\b)"));
     static const QRegularExpression inert(
         QStringLiteral(R"(\b(inert|nitrogen|n2|argon|ar|helium|he|stickstoff|vacuum)\b)"));
-    // a gas that reacts otherwise: not inert, also when diluted with nitrogen ("5% H2 in N2")
+    // a gas that reacts otherwise ("Co." is a company): not inert, also when diluted with nitrogen ("5% H2 in N2")
     static const QRegularExpression reactive(
-        QStringLiteral(R"(\b(h2|hydrogen|wasserstoff|forming gas|formiergas|co|co2|carbon (mon|di)oxide|ch4|methane|nh3|ammonia|h2o|steam)\b)"));
+        QStringLiteral(R"(\b(h2|hydrogen|wasserstoff|forming gas|formiergas|co(?!\.)|co2|carbon (mon|di)oxide|ch4|methane|nh3|ammonia|h2o|steam)\b(?![- ]?free))"));
     if (air.match(s).hasMatch()) return Atmosphere::Air;
     if (reactive.match(s).hasMatch()) return Atmosphere::Unknown;
     if (inert.match(s).hasMatch()) return Atmosphere::Inert;
