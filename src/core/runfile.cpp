@@ -78,7 +78,9 @@ QByteArray runToJson(const Run &run, const Settings &s, const Analysis &a) {
             peaks.append(QJsonObject{{"segment", p.window.segment + 1}, {"endothermic", p.endothermic}, {"onset_C", numv(p.onset)},
                                      {"peak_C", numv(p.peakT)}, {"endset_C", numv(p.endset)}, {"enthalpy_J_g", numv(p.enthalpy)}});
     for (const GlassTransition &g : a.glass)
-        if (g.ok)
+        if (!g.ok)   // kept, so that the marks' index fits
+            glass.append(QJsonObject{{"from_C", numv(g.window.from)}, {"to_C", numv(g.window.to)}, {"error", g.error}});
+        else
             glass.append(QJsonObject{{"segment", g.window.segment + 1}, {"onset_C", numv(g.onset)}, {"midpoint_C", numv(g.midpoint)},
                                      {"endset_C", numv(g.endset)}, {"deltaCp_J_gK", numv(g.deltaCp)}});
     for (const Finding &f : a.findings)

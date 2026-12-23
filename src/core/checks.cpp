@@ -173,7 +173,7 @@ Findings checkDsc(const Run &run, const QVector<DscPeak> &peaks, const QVector<G
     }
     for (const GlassTransition &g : glass) {
         const QString where = QStringLiteral("%1–%2").arg(g.window.from, 0, 'f', 0).arg(deg(g.window.to));
-        if (!g.ok) out << make("glass", Finding::Stop, QStringLiteral("Glass transition %1: %2").arg(where, g.error),
+        if (!g.ok) out << make("glass", Finding::Warning, QStringLiteral("Glass transition %1: %2").arg(where, g.error),
                                QStringLiteral("Choose a window with straight parts before and after the step."));
         else if (!g.error.isEmpty()) out << make("glass", Finding::Note, QStringLiteral("Glass transition %1: %2").arg(where, g.error));
     }

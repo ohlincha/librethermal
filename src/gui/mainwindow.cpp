@@ -74,10 +74,8 @@ QString keep(QString t) {
 }
 // the marks of a row: the numbers they concern in colour, the words in the last column. whatOf: what each column shows (Mark::What).
 void setMarks(QTableWidget *t, int r, const QVector<const Mark *> &marks, const QVector<int> &whatOf) {
-    QStringList words;
     Level worst = Level::Ok;
     for (const Mark *m : marks) {
-        words << markText(*m);
         worst = std::max(worst, m->level);
         for (int j = 0; j < whatOf.size(); ++j)
             if (auto *it = t->item(r, j); it && (whatOf[j] & m->what) && !it->data(Qt::UserRole).toBool()) {
@@ -85,9 +83,7 @@ void setMarks(QTableWidget *t, int r, const QVector<const Mark *> &marks, const 
                 it->setData(Qt::UserRole, true);   // the worst mark comes first
             }
     }
-    for (int k = 1; k < words.size(); ++k)   // "Check: a; b"
-        if (words[k].startsWith(QLatin1String("Check: ")) && words[0].startsWith(QLatin1String("Check: "))) words[k] = words[k].mid(7);
-    auto *it = new QTableWidgetItem(keep(words.join(QStringLiteral("; "))));
+    auto *it = new QTableWidgetItem(keep(rowText(marks)));
     it->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     it->setForeground(worst == Level::Ok ? QBrush(Theme::current().muted) : QBrush(levelColour(worst)));
     t->setItem(r, whatOf.size(), it);
@@ -551,7 +547,12 @@ void MainWindow::refresh() {
         }
         for (int k = 0; k < analysis_.glass.size(); ++k) {
             const GlassTransition &g = analysis_.glass[k];
-            if (!g.ok) continue;
+            if (!g.ok) {   // the note says why
+                const QString none = QStringLiteral("–");
+                setRow(results_, row, {QStringLiteral("Glass transition"), QStringLiteral("%1–%2 °C").arg(f(g.window.from, 0), f(g.window.to, 0)), none, none, none, none, QString()});
+                setMarks(results_, row++, q.at(Mark::Glass, k), dscWhat);
+                continue;
+            }
             setRow(results_, row, {QStringLiteral("Glass transition"), segmentTypeName(run_.segments[g.window.segment].type), f(g.onset, 1), f(g.midpoint, 1),
                                      f(g.endset, 1), QStringLiteral("ΔCp %1 J/(g·K)").arg(f(g.deltaCp, 3)), QStringLiteral("midpoint")});
             setMarks(results_, row++, q.at(Mark::Glass, k), dscWhat);

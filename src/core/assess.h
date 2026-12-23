@@ -28,9 +28,10 @@ struct Mark {
     int index = 0;             // in steps, holds, peaks or glass
     int what = 0;              // the numbers of that row it concerns; 0: a remark, nothing is wrong
     Level level = Level::Check;
+    double effect = 0;         // as a share of the number; the largest is told
     QString topic, text;
 };
-QString markText(const Mark &m);   // "Check: ..."; a remark as it is
+QString rowText(const QVector<const Mark *> &marks);   // the note at the end of a row
 
 struct Answer {
     bool dsc = false;          // of the DSC results, otherwise of the TGA

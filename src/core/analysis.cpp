@@ -49,8 +49,8 @@ QString reportText(const Run &run, const Settings &s, const Analysis &a) {
     }
     const Assessment &q = a.assessment;
     t << "\n" << answersText(q);
-    auto marks = [&](Mark::Row row, int k) {   // under the number they concern
-        for (const Mark *m : q.at(row, k)) t << "    " << markText(*m) << "\n";
+    auto marks = [&](Mark::Row row, int k) {   // one line under the number they concern
+        if (const auto m = q.at(row, k); !m.isEmpty()) t << "    " << rowText(m) << "\n";
     };
     const bool blocked = blocks(a.findings);
     if (run.hasMass() && a.tga.ok) {
@@ -88,8 +88,8 @@ QString reportText(const Run &run, const Settings &s, const Analysis &a) {
         }
         for (int k = 0; k < a.glass.size(); ++k) {
             const GlassTransition &g = a.glass[k];
-            if (!g.ok) continue;
-            t << "Glass transition: onset " << num(g.onset, 1) << " °C, midpoint " << num(g.midpoint, 1) << " °C, endset "
+            if (!g.ok) t << "Glass transition, window " << num(g.window.from, 1) << " to " << num(g.window.to, 1) << " °C:\n";
+            else t << "Glass transition: onset " << num(g.onset, 1) << " °C, midpoint " << num(g.midpoint, 1) << " °C, endset "
               << num(g.endset, 1) << " °C, ΔCp " << num(g.deltaCp, 3) << " J/(g K)\n";
             marks(Mark::Glass, k);
         }

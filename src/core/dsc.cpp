@@ -181,7 +181,7 @@ GlassTransition analyseGlass(const Run &run, const Window &w, const DscSettings 
     const int m = i1 - i0 + 1, edge = std::max(3, m / 5);
     const Line pre = fitLine(T, e, i0, i0 + edge), post = fitLine(T, e, i1 - edge + 1, i1 + 1);
     if (!pre.valid() || !post.valid()) {
-        gt.error = QStringLiteral("Too few points for the lines before and after the step.");
+        gt.error = QStringLiteral("Too few points beside the step.");
         return gt;
     }
     const double tc = 0.5 * (T[i0] + T[i1]);
@@ -215,7 +215,7 @@ GlassTransition analyseGlass(const Run &run, const Window &w, const DscSettings 
     for (int i = i0; i < i0 + edge; ++i) res << e[i] - pre.at(T[i]);
     const double noise = robustSigma(res);
     if (std::isfinite(gt.midpoint) && !(std::abs(post.at(gt.midpoint) - pre.at(gt.midpoint)) > std::max(5 * noise, 1e-12))) {
-        gt.error = QStringLiteral("No heat-flow step at the midpoint (ΔCp about zero): no glass transition in the window.");
+        gt.error = QStringLiteral("No glass transition in the window (ΔCp about zero).");
         gt.midpoint = NAN;
     }
     if (std::isfinite(gt.midpoint)) {
