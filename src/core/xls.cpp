@@ -242,7 +242,7 @@ struct SheetPlace {
     quint32 offset = 0;
 };
 
-XlsSheet readSheet(const QByteArray &b, const SheetPlace &place, const QVector<QString> &texts, qsizetype *total) {
+XlsSheet readSheet(const QByteArray &b, const SheetPlace &place, const QVector<QString> &texts, qsizetype *total, qsizetype *walked) {
     XlsSheet s;
     s.name = place.name;
     Records in{b, qsizetype(place.offset)};
@@ -260,6 +260,8 @@ XlsSheet readSheet(const QByteArray &b, const SheetPlace &place, const QVector<Q
     qint64 waiting = -1;       // the cell of a formula whose text follows
     while (depth > 0) {
         const Rec r = in.next();
+        *walked += 4 + r.size;
+        if (*walked > b.size()) damaged("its sheets overlap");   // otherwise a small file could keep the program busy for long
         if (r.type == RecBof) ++depth;
         else if (r.type == RecEof) --depth;
         if (depth != 1) continue;
@@ -364,9 +366,9 @@ bool readXls(const QByteArray &bytes, QVector<XlsSheet> *sheets, QString *why) {
                 }
             }
         }
-        qsizetype total = 0;
+        qsizetype total = 0, walked = 0;
         for (const SheetPlace &p : places) {
-            *sheets << readSheet(book, p, texts, &total);
+            *sheets << readSheet(book, p, texts, &total, &walked);
             sheets->last().from1904 = from1904;
         }
         return true;

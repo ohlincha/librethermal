@@ -1093,6 +1093,10 @@ struct XlsFile {
                     continue;
                 }
                 const double x = v.toDouble(), h = std::round(x * 100);
+                if (r % 2 == 0 && c + 2 == s.rows[r].size() && h / 100 == x && s.rows[r][c + 1] == QVariant(20.0)) {   // two cells in one record, the second a floating number
+                    b += rec(0xbd, le(r, 2) + le(c, 2) + le(15, 2) + le(rk(h), 4) + le(15, 2) + le(0x40340000, 4) + le(c + 1, 2));
+                    break;
+                }
                 if (h / 100 == x && std::abs(h) < 1e8) {
                     if (r % 2) b += rec(0x27e, place(r, c) + le(rk(h), 4));
                     else b += rec(0xbd, le(r, 2) + le(c, 2) + le(15, 2) + le(rk(h), 4) + le(c, 2));
@@ -1229,6 +1233,25 @@ void testTriosXls() {
     check(read(with("10,000 mg", "0,01 g")) && std::abs(r.sampleMass - 10) < 1e-9, "sample mass in g");
     f = good, f.sheets << XlsFile::Sheet{QStringLiteral("My plot"), {{"note"}, {"a", "b"}}};
     check(read(f) && r.size() == 2011 && notes("My plot"), "a sheet of the user is left out");
+
+    {
+        QVector<XlsSheet> sheets;
+        check(readXls(b, &sheets, &err) && sheets.size() == 5, "workbook read");
+        bool rates = sheets.size() == 5;
+        for (int i = 3; rates && i < sheets[2].rows; ++i) rates = sheets[2].cell(i, 4) && sheets[2].cell(i, 4)->number == 20;
+        check(rates, "two numbers in one record");
+    }
+    f = good, f.sheets.removeAt(4), f.sheets.removeAt(3), f.sheets.removeAt(1);
+    f.sheets[0].rows[3][1] = f.sheets[0].rows[3][1].toString().replace("Isothermal 5,0 min", f.sheets[1].rows[0][0].toString());
+    check(read(f) && r.segments[0].atmosphere == Atmosphere::Unknown && notes("does not show clearly where"), "a table that fits two steps with different gases");
+    f = good, f.sheets = {good.sheets[0], good.sheets[4]}, f.sheets[1].rows[0][0] = good.sheets[2].rows[0][0];
+    check(read(f) && r.segments[0].atmosphere == Atmosphere::Unknown, "a merged table with the title of the first step");
+    f = good, f.sheets = {good.sheets[0], good.sheets[4]}, f.sheets[0].rows[3][1] = "Ramp 20,00 °C/min to 600,0000 °C; Blend Channel B (Air) at 100% with Channel A (N2); Isothermal 5,0 min";
+    check(read(f) && r.segments[0].atmosphere == Atmosphere::Unknown, "a gas named only after the ramp");
+    f = good, f.sheets[2].rows[0][0] = "Isothermal 5,0 min";
+    check(read(f) && r.segments[0].type == SegmentType::Heating, "a ramp named isothermal");
+    f = good, f.sheets[2].rows[3][0] = QVariant();
+    refused(f.bytes(), "number is missing", "no first time");
 
     refused(with("Trios version", "Version").bytes(), "not an export of TA Instruments TRIOS", "foreign workbook with a sheet Details");
     f = XlsFile{}, f.sheets = {{QStringLiteral("Sheet1"), {{"Time", "Weight"}, {1.0, 2.0}}}};

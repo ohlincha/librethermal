@@ -133,7 +133,7 @@ Findings checkTga(const Run &run, const TgaResult &r, const TgaSettings &s) {
             out << make(Finding::Note,
                         lost + (h.temp < kOrganicsGoneC ? QStringLiteral(": carbon or organic matter") : QStringLiteral(": mostly carbon")) +
                             QStringLiteral(" left after the inert ramp. The residue (%1 %) is ash or oxide if the mass is constant at the end of the hold.").arg(h.residuePct, 0, 'f', 2),
-                        QStringLiteral("Check for metals or metal compounds that gain mass on oxidation: they make the carbon too low."));
+                        QStringLiteral("Metals or metal compounds that gain mass on oxidation make the carbon too low; a compound still decomposing at the end of the ramp makes it too high."));
     }
     return out;
 }

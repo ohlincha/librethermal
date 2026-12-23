@@ -99,8 +99,8 @@ takes the first weight, or the weight at the reference temperature. When these d
 
 **Atmosphere:** the title of each table is looked up in the method, in order, and the last step before it (or itself) that names a gas counts.
 "Blend Channel B (Air) at 100% with Channel A (N2)" is air alone and at 0% nitrogen alone; in between both count, and
-gases of different kinds leave the atmosphere "not stated". A method with a repeat, a table that is not in the method, or only a merged table:
-the atmosphere is set only when the gas is the same throughout. The few points stored while the gas is switched are
+gases of different kinds leave the atmosphere "not stated". A method with a repeat, a table that is not in the method or fits two steps with different gases, or only a merged table:
+the atmosphere is set only when the gas is the same throughout and named before the first measured step. The few points stored while the gas is switched are
 counted to the following step. For .tri files the percentages are not used yet: a method with such a change leaves the atmosphere "not stated".
 
 Inferred: that the percentage is the share of channel B (the experiment log in the files agrees: "primary gas 3, percent 0, secondary
