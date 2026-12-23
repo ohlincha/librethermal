@@ -1,5 +1,6 @@
 #include "core/run.h"
 #include "core/ta_qseries.h"
+#include "core/ta_trios.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -313,6 +314,8 @@ bool readText(const QString &path, Run *run, QString *error) {
         // no form feed: no data follow the header, but a text table may
         if (!ok && !bytes.contains('\f')) ok = readTextData(bytes, name, run, nullptr);
         if (!ok) *run = Run{};
+    } else if (isTaTrios(bytes)) {
+        ok = readTaTrios(bytes, name, run, error);
     } else {
         ok = readTextData(bytes, name, run, error);
     }

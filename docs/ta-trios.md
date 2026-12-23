@@ -1,0 +1,69 @@
+# TA Instruments TRIOS data files (.tri)
+
+Our own description, worked out from **one file** of a TGA5500 (written by TRIOS 5.1.1). No other file, instrument or
+TRIOS version has been tried. Reader: `src/core/ta_trios.cpp`. All numbers are little-endian; the names of the parts are ours.
+
+## Chunks
+
+Everything is a chunk inside another chunk: tag (uint16), version (1 byte), length of the content (uint32), the content,
+then the two bytes 01 00 (not counted in the length). A text is a length in groups of 7 bits (low group first), then UTF-8.
+An identifier is 16 bytes.
+
+| Tag (version) | Content |
+|---|---|
+| 2500 (14) | the whole file; 16 more bytes follow it |
+| 2508 (2) | 2014, then a preview picture (PNG) |
+| 2014 (1) | number of header texts (uint32), then key and value for each |
+| 35f1 (6) | (a byte 1 stands before it) 2102, then other settings (plot, calibration), not read |
+| 2102 (3) | identifier, 21f2, 2011, 21f3, a byte 1, 3050, three zeros, 2108, three zeros |
+| 2108 (1) | number of method steps (uint32), one 2103 for each |
+| 2103 (6) | identifier, 16 zeros, 21f2, 2011, 21f3, 2104, three zeros, a byte (1: a second 2104 follows), two zeros |
+| 2104 (4) | identifier, 16 bytes, number of signals (uint32), one 2100 for each, 2109, others |
+| 2100 (6) | one signal, see below |
+| 2011 (2) | 2010 (1): identifier, number (uint32), one 2002 (4) for each property |
+| 2002 (4) | identifier of the property, 32 bytes, a byte 1, 2007 (1): a zero, 2006 (1): type, 1 (both uint32), the value |
+
+Types of a property: 2 is a float64, 4 a text. Three are used: the text of the step ("Ramp ..."), its start time
+and the sample mass.
+
+A signal: identifier, 1 (uint32), 1 (byte), flags (uint32; not 0: only the place of a calculated signal), 21f2, number
+of points n (uint32), a byte (1: values follow: 2110, n again, n float32), a byte (1: calculated from the others), two zeros.
+
+Header texts used: `instrumenttype`, `samplename`, `rundate`, `proceduresegments` (the method), `procedurename`,
+`proceduresignals` (names of the signals). The operator, project, company and serial number are not read.
+
+## Established (in the one file)
+
+- Every length ends exactly where the next part begins, in the header and in all parts listed above. The settings after
+  2102 and the inside of 3050 were not worked out.
+- The number of names in `proceduresignals` is the number of measured signals of every step, also where names repeat.
+- **Time in s:** never goes back, constant sampling interval, begins at the stated start of each step; the ramp then has
+  the method's rate and the hold the method's duration.
+- **Temperature in °C:** follows the signal named Set Point Temperature and ends at the temperature of the method.
+- **Weight:** the calculated derivative (the only signal that states a unit, % / min, in the plot settings) is the
+  slope of the weight against the time, divided by the stated sample mass, to about 0.1 %.
+- A step for which the method switches the storage off has all signals with no points.
+
+## Inferred
+
+- **The names belong to the arrays in the same order.** Supported by time, temperature, set point, weight and the
+  purge flows; signals that are not used were not all checked.
+- **Weight and sample mass in kg.** The arrays carry no unit. In g or mg the sample would be a few µg or less.
+- The meaning of the property "sample mass": from its size, and from the calculated derivative.
+- The meaning of the flags of a signal, and that the identifiers of the properties are the same in every file.
+- The second 2104 of a step repeats the places of the signals and holds one array that was not needed; 2109 was all zeros.
+
+## Checked in every file, and refused with the reason
+
+Another version of any part, a length that does not fit, a file that is shorter or longer than its header says, a
+number of names that differs from the number of signals, signals of different length, time that goes back or does not
+begin at the start of the step, values that are not numbers, a ramp of up to 50 °C/min whose measured rate is more than 20 % off
+or that ends more than 100 °C beyond its target (the unit would not be °C), a first weight more than a factor 2 from the
+stated sample mass, a file without weight. **DSC files are refused**: the unit and sign of their heat flow have not been
+seen. A heat flow next to a weight is left out, with a note.
+
+## Atmosphere
+
+The method names the gas of each channel ("Blend Channel B (N2) at 50% with Channel A (N2)"). The atmosphere is set only when all
+channels named have the same kind of gas and no step changes the gas in another way; otherwise it stays "not
+stated" and the user enters it. Comments are not used. The balance flow is not named with a gas and is not considered.

@@ -4,6 +4,7 @@
 #include "core/runfile.h"
 #include "core/simulate.h"
 #include "core/ta_qseries.h"
+#include "core/ta_trios.h"
 
 #include <QCoreApplication>
 #include <QTemporaryDir>
@@ -825,6 +826,164 @@ void testTa() {
 }
 }  // namespace
 
+// A TRIOS file made here, with the layout of docs/ta-trios.md: a ramp and a hold.
+struct TriFile {
+    struct S {
+        QString name;
+        double start = 0;
+        QVector<QVector<float>> arrays;
+    };
+    int version = 14, stepVersion = 6;
+    double sampleMass = 10e-6;   // kg
+    QString signalNames = QStringLiteral("Time; Temperature; Weight; Sample Purge; Channel A Flow; Channel A Flow"),
+            method = QStringLiteral("Balance Flow 10 mL/min; Blend Channel B (N2) at 50% with Channel A (N2); Mass Flow  100,00 mL/min; Ramp 20,00 °C/min to 600,0000 °C; Isothermal 5,0 min");
+    QVector<S> steps;
+
+    static QByteArray le(quint64 v, int n) {
+        QByteArray b;
+        for (int i = 0; i < n; ++i) b.append(char(v >> (8 * i)));
+        return b;
+    }
+    static QByteArray f64(double v) { quint64 u; std::memcpy(&u, &v, 8); return le(u, 8); }
+    static QByteArray chunk(int tag, int ver, const QByteArray &body) { return le(tag, 2) + le(ver, 1) + le(body.size(), 4) + body + QByteArray("\1\0", 2); }
+    static QByteArray text(const QString &s) {
+        const QByteArray u = s.toUtf8();
+        QByteArray b;
+        quint32 n = quint32(u.size());
+        for (; n >= 0x80; n >>= 7) b.append(char(n | 0x80));
+        return b + char(n) + u;
+    }
+    static QByteArray property(const char *id, int type, const QByteArray &value) {
+        return chunk(0x2002, 4, QByteArray::fromHex(id) + QByteArray(32, '\0') + '\1' + chunk(0x2007, 1, QByteArray(1, '\0') + chunk(0x2006, 1, le(type, 4) + le(1, 4) + value)));
+    }
+    static QByteArray properties(const QList<QByteArray> &l) { return chunk(0x2011, 2, chunk(0x2010, 1, QByteArray(16, 'p') + le(l.size(), 4) + l.join())); }
+    static QByteArray info(int tag) { return chunk(tag, 1, QByteArray(4, '\0')); }
+    static QByteArray signal(int id, const QVector<float> *v, quint32 count, bool place, bool calculated = false) {
+        QByteArray b = QByteArray(16, char(id)) + le(1, 4) + '\1' + le(place ? 0x280 : 0, 4) + info(0x21f2) + le(count, 4);
+        const QByteArray tail = QByteArray(1, calculated ? '\1' : '\0') + QByteArray(2, '\0');
+        if (!v) return chunk(0x2100, 6, b + '\0' + tail);
+        b += '\1' + info(0x2110) + le(count, 4);
+        for (float x : *v) { quint32 u; std::memcpy(&u, &x, 4); b += le(u, 4); }
+        return chunk(0x2100, 6, b + tail);
+    }
+    QByteArray bytes() const {
+        QByteArray list = le(3, 4);
+        for (const QString &s : {QStringLiteral("instrumenttype"), QStringLiteral("TGA test"), QStringLiteral("proceduresegments"), method, QStringLiteral("proceduresignals"), signalNames}) list += text(s);
+        QByteArray stepBytes = le(steps.size(), 4);
+        for (const S &s : steps) {
+            QList<QByteArray> props{property("caab67d4c226fa4a8ce723e95909709d", 4, text(s.name)), property("00112233445566778899aabbccddeeff", 7, le(1, 4)),
+                                    property("a460953bb92a0c4ea7a9260d925b0417", 2, f64(s.start))};
+            if (sampleMass > 0) props << property("b96e4b2ca7fdaa4f802e465430223da1", 2, f64(sampleMass));
+            QByteArray set = QByteArray(16, 's') + QByteArray(16, '\0') + le(s.arrays.size() + 2, 4);
+            const quint32 n = quint32(s.arrays[0].size());
+            for (int i = 0; i < s.arrays.size(); ++i) set += signal(i + 1, s.arrays[i].isEmpty() ? nullptr : &s.arrays[i], quint32(s.arrays[i].size()), false);
+            set += signal(99, nullptr, n, true) + signal(98, s.arrays[2].isEmpty() ? nullptr : &s.arrays[2], quint32(s.arrays[2].size()), false, true) + info(0x2109) + "rest";
+            stepBytes += chunk(0x2103, stepVersion, QByteArray(16, 'i') + QByteArray(16, '\0') + info(0x21f2) + properties(props) + info(0x21f3) + chunk(0x2104, 4, set) + QByteArray(6, '\0'));
+        }
+        const QByteArray data = chunk(0x2102, 3, QByteArray(16, 'd') + info(0x21f2) + properties({}) + info(0x21f3) + '\1' + chunk(0x3050, 1, "x") + QByteArray(3, '\0') + chunk(0x2108, 1, stepBytes) + QByteArray(3, '\0'));
+        const QByteArray body = chunk(0x2508, 2, chunk(0x2014, 1, list) + "picture") + '\1' + chunk(0x35f1, 6, data + "settings");
+        return chunk(0x2500, version, body) + QByteArray(16, 'e');
+    }
+};
+
+TriFile triTga() {
+    TriFile f;
+    TriFile::S a{QStringLiteral("Ramp 20,00 °C/min to 600,0000 °C"), 0.5, {}}, b{QStringLiteral("Isothermal 5,0 min"), 1711, {}}, c{QStringLiteral("Ramp 500,00 °C/min to 200,0000 °C"), 0, {}};
+    a.arrays.resize(6), b.arrays.resize(6), c.arrays.resize(6);
+    for (int i = 0; i <= 2010; ++i) {
+        TriFile::S &s = i <= 1710 ? a : b;
+        const double t = i + (i <= 1710 ? 0.5 : 0.0), T = i <= 1710 ? 30 + t / 3 : 600.2 - std::exp(-(t - 1710) / 60);   // the hold still settles
+        const float v[6] = {float(t), float(T), float(10e-6 * (1 - 0.9 * logistic(T, 430, 8))), 1.7e-3f, 8e-4f, 50.f};
+        for (int k = 0; k < 6; ++k) s.arrays[k] << v[k];
+    }
+    f.steps = {a, b, c};
+    return f;
+}
+
+void testTrios() {
+    Run r;
+    QString err;
+    auto refused = [&](const QByteArray &b, const char *word, const char *what) {
+        err.clear();
+        const bool ok = readTaTrios(b, "x", &r, &err);
+        check(!ok && err.contains(QLatin1String(word)) && err.count(u'\n') == 0 && r.size() == 0, what);
+        if (!ok && !err.contains(QLatin1String(word))) std::printf("  said: %s\n", qUtf8Printable(err));
+    };
+    const TriFile good = triTga();
+    const QByteArray b = good.bytes();
+    check(isTaTrios(b) && !isTaQSeries(b), "TRIOS recognised");
+    check(!isTaTrios(QByteArray()) && !isTaTrios("Time,Temp\n1,2\n1,2\n1,2\n1,2\n") && !isTaTrios(taSdt().bytes()), "others are not TRIOS");
+    check(readTaTrios(b, "x", &r, &err), "TRIOS file read");
+    if (!err.isEmpty()) std::printf("  said: %s\n", qUtf8Printable(err));
+    check(r.size() == 2011 && r.hasMass() && !r.hasHeatFlow(), "TRIOS points", r.size());
+    if (r.size() == 2011) {
+        near(r.time[0], 0.5, 1e-6, "TRIOS time");
+        near(r.temp[300], 30 + 300.5 / 3, 1e-3, "TRIOS temperature");
+        near(r.mass[0], 10, 1e-3, "TRIOS mg");
+        near(r.mass.last(), 1, 1e-2, "TRIOS residue");
+    }
+    near(r.sampleMass, 10, 1e-9, "TRIOS sample mass");
+    check(r.segments.size() == 2 && r.segments[0].type == SegmentType::Heating && r.segments[1].type == SegmentType::Isothermal, "TRIOS segments are the method steps", r.segments.size());
+    check(!r.segments.isEmpty() && r.segments[0].atmosphere == Atmosphere::Inert && r.purgeGas == "N2" && r.notes.isEmpty(), "one gas on both channels");
+
+    QTemporaryDir dir;
+    const QString path = dir.filePath("run.dat");
+    {
+        QFile f(path);
+        check(f.open(QIODevice::WriteOnly) && f.write(b) == b.size(), "write");
+    }
+    check(readText(path, &r, &err) && r.format.contains("TRIOS"), "by content, not by name");
+
+    TriFile f = good;
+    f.method.replace("Channel A (N2)", "Channel A (Air)");
+    check(readTaTrios(f.bytes(), "x", &r, &err) && r.segments[0].atmosphere == Atmosphere::Unknown && r.purgeGas == "N2 and Air" && !r.notes.isEmpty(), "a blend of two gases: not stated");
+    f = good, f.method += QStringLiteral("; Select Gas 2");
+    check(readTaTrios(f.bytes(), "x", &r, &err) && r.segments[0].atmosphere == Atmosphere::Unknown, "an unnamed gas later: not stated");
+    f = good, f.method = QStringLiteral("Ramp 20,00 °C/min to 600,0000 °C");
+    check(readTaTrios(f.bytes(), "x", &r, &err) && r.segments[0].atmosphere == Atmosphere::Unknown && r.purgeGas.isEmpty(), "no gas named");
+    f = good, f.sampleMass = 0;
+    check(readTaTrios(f.bytes(), "x", &r, &err) && std::abs(r.sampleMass - 10) < 1e-3 && r.notes.size() == 1, "no sample mass");
+
+    // cut anywhere: always refused; a damaged byte never does harm
+    for (qsizetype n = 21; n < b.size(); n += n < 3000 ? 1 : 997) check(!readTaTrios(b.left(n), "x", &r, &err) && r.size() == 0, "any cut is refused", n);
+    refused(b.left(b.size() / 2), "incomplete", "cut");
+    refused(b + "x", "longer", "bytes after the end");
+    for (qsizetype i = 0; i < b.size(); i += i < 6000 ? 1 : 499) {
+        QByteArray d = b;
+        d[i] = char(d[i] ^ 0xff);
+        readTaTrios(d, "x", &r, &err);
+    }
+
+    // unknown layouts, and contents that do not fit what the file says
+    f = good, f.version = 15;
+    refused(f.bytes(), "version", "another file version");
+    f = good, f.stepVersion = 7;
+    refused(f.bytes(), "unknown layout", "another step version");
+    f = good, f.signalNames = "Time; Temperature; Weight";
+    refused(f.bytes(), "names 3 signals", "signal names and arrays differ");
+    f = good, f.signalNames.replace("Weight", "Heat Flow");
+    refused(f.bytes(), "no weight", "DSC");
+    f = good, f.signalNames = "Temperature; Time; Weight; a; b; c";
+    refused(f.bytes(), "unknown layout", "signals in another order");
+    f = good, f.steps[0].arrays[0][100] = 1;
+    refused(f.bytes(), "back in time", "time goes back");
+    f = good, f.steps[0].arrays[2][100] = NAN;
+    refused(f.bytes(), "not a number", "NaN");
+    f = good, f.steps[0].arrays[2].removeLast();
+    refused(f.bytes(), "different lengths", "lengths");
+    f = good, f.steps[0].start = 60;
+    refused(f.bytes(), "stated start", "start of a step");
+    f = good, f.steps[0].name.replace("20,00", "10,00");
+    refused(f.bytes(), "not by the stated", "rate against the method");
+    f = good;
+    for (float &T : f.steps[0].arrays[1]) T += 273.15f;
+    refused(f.bytes(), "beyond", "kelvin");
+    f = good, f.sampleMass = 10e-3;
+    refused(f.bytes(), "sample mass", "weight against the sample mass");
+    f = good, f.steps = {good.steps[2]};
+    refused(f.bytes(), "fewer than five", "no data");
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     testReaders();
@@ -835,6 +994,7 @@ int main(int argc, char **argv) {
     testFixes();
     testReview2();
     testTa();
+    testTrios();
     if (failures) {
         std::printf("%d failures\n", failures);
         return 1;

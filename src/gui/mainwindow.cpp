@@ -274,7 +274,7 @@ MainWindow::MainWindow() {
     auto *file = menuBar()->addMenu(QStringLiteral("&File"));
     open_ = file->addAction(QStringLiteral("Open…"), QKeySequence::Open, this, [this] {
         const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("Open a run"), QSettings().value("dir").toString(),
-                                                       QStringLiteral("Thermal analysis runs (*.txt *.csv *.tsv *.dat *.asc *.json *.001 *.002 *.003 *.004 *.005 *.006 *.007 *.008 *.009 *.0?\?);;All files (*)"));
+                                                       QStringLiteral("Thermal analysis runs (*.txt *.csv *.tsv *.dat *.asc *.json *.tri *.001 *.002 *.003 *.004 *.005 *.006 *.007 *.008 *.009 *.0?\?);;All files (*)"));
         if (!p.isEmpty()) openFile(p);
     });
     save_ = file->addAction(QStringLiteral("Save run…"), QKeySequence::Save, this, &MainWindow::saveRun);

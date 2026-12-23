@@ -1,7 +1,7 @@
 # TA Instruments Q series data files (.001, .002 ...)
 
 Our own description, worked out from two files of an SDT Q600 (TGA and DSC at once, header version 2.0). **No file of
-a TGA Q500 has been tried.** Reader: `src/core/ta_qseries.cpp`. TRIOS files (.tri) are something else and not read.
+a TGA Q500 has been tried.** Reader: `src/core/ta_qseries.cpp`. TRIOS files (.tri) are something else: see [ta-trios.md](ta-trios.md).
 All numbers are little-endian.
 
 ## Layout

@@ -52,7 +52,7 @@ struct Run {
     QString kindName() const;   // "TGA", "DSC", "TGA + DSC"
 };
 
-// Reads a run by its content: a TA Instruments Q series file (core/ta_qseries.h) or else a text export.
+// Reads a run by its content: a TA Instruments Q series (core/ta_qseries.h) or TRIOS (core/ta_trios.h) file or else a text export.
 // readTextData: text only. Returns false with a reason when no temperature column with mass or heat flow is found.
 bool readText(const QString &path, Run *run, QString *error);
 bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QString *error);
