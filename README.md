@@ -4,7 +4,7 @@
 instrument. It reads exported runs and reports mass-loss steps, DSC peaks, enthalpies and glass transitions, and
 says which numbers can be reported and what to do about the others.
 
-**Latest release: [0.1.2](https://github.com/ohlincha/librethermal/releases/latest)** (2026-12-23): opens TA Instruments files (Q series `.001`; TRIOS `.tri` and
+**Latest release: [0.1.3](https://github.com/ohlincha/librethermal/releases/latest)** (24 December 2026): The simulated DSC run is called PE/PP film; nothing else changed. 0.1.2: opens TA Instruments files (Q series `.001`; TRIOS `.tri` and
 `.xls` exports of a TGA); a mass loss in air after an inert ramp has its own row, so carbon and ash are told apart; warnings are
 shown at the number they concern, with two short answers per run. Tried on files of the SDT Q600 and the TGA 5500; other instruments
 and TRIOS versions may be refused with a reason.

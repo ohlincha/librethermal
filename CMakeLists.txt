@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(LibreThermal VERSION 0.1.2 LANGUAGES CXX)
+project(LibreThermal VERSION 0.1.3 LANGUAGES CXX)
 # LibreThermal: TGA and DSC analysis (analysis only).  src/core: readers + analysis (Qt Core), thermal_core
 #   src/cli: librethermal-cli    src/gui + src/app: the window (Qt Widgets)
 set(CMAKE_CXX_STANDARD 17)
