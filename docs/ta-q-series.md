@@ -21,7 +21,7 @@ only their total length, the first number (1) and the order of the end times are
 Header lines used: `Instrument`, `Sample`, `Size`, `Method`, `OrgMethod n: ...` (the method's steps), `Date`, `Time`,
 `Exotherm`, `Controls Gas n`, `Xcomment Gasn: name flow`, `Nsig`, `Sig1` ... The operator is not read.
 
-## Established (both Q600 files)
+## Established (Q600 files)
 
 - With 1 byte before the rows and `Nsig` columns, the time never goes back, starts near 0 and has steps equal to the
   sampling interval; every other column stays in a sensible range; no byte is left over.

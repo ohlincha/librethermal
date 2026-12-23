@@ -249,7 +249,7 @@ void testDsc() {
     near(tg.deltaCp, 0.3, 0.015, "dCp (5 %)");
     check(tg.onset < tg.midpoint && tg.midpoint < tg.endset, "Tg onset < midpoint < endset");
 
-    // the simulated separator: two melting peaks on heating, found and integrated
+    // the simulated film: two melting peaks on heating, found and integrated
     Settings ss;
     const Run sep = simulateDsc();
     const Analysis a = analyse(sep, &ss);

@@ -13,7 +13,7 @@ Run simulateTga(Atmosphere atmosphere = Atmosphere::Air, unsigned seed = 1);
 struct SimStep { double centre, lossPct; };
 QVector<SimStep> simulatedTgaSteps(Atmosphere atmosphere = Atmosphere::Air);
 
-// DSC of a PE/PP separator: 2 min at 25 °C, heating to 200 °C and cooling to 25 °C at 10 K/min; 5 mg; mW, exo up.
+// DSC of a PE/PP film: 2 min at 25 °C, heating to 200 °C and cooling to 25 °C at 10 K/min; 5 mg; mW, exo up.
 // Melting near 135 °C (PE) and 165 °C (PP) on heating, crystallisation on cooling.
 Run simulateDsc(unsigned seed = 1);
 struct SimPeak { double centre, enthalpy; };   // °C, J/g (endothermic positive)

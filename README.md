@@ -6,7 +6,7 @@ says which numbers can be reported and what to do about the others.
 
 **Latest release: [0.1.2](https://github.com/ohlincha/librethermal/releases/latest)** (2026-12-23): opens TA Instruments files (Q series `.001`; TRIOS `.tri` and
 `.xls` exports of a TGA); a mass loss in air after an inert ramp has its own row, so carbon and ash are told apart; warnings are
-shown at the number they concern, with two short answers per run. Tried on two SDT Q600 and six TGA 5500 files; other instruments
+shown at the number they concern, with two short answers per run. Tried on files of the SDT Q600 and the TGA 5500; other instruments
 and TRIOS versions may be refused with a reason.
 
 ![LibreThermal on its simulated TGA run](docs/screenshot.png)
@@ -41,7 +41,7 @@ The methods and references are in Help ▸ Methods and references.
 ## Use
 
 File ▸ Open a run, or drop it on the window; check the sample mass, blank and atmospheres on the right. **Simulate**
-plays a synthetic TGA (LFP cathode, air or inert) or DSC (PE/PP separator) quickly. File ▸ Save run keeps
+plays a synthetic TGA (LFP cathode, air or inert) or DSC (PE/PP film) quickly. File ▸ Save run keeps
 everything in one file; File ▸ Save report writes the results as text.
 
 On the command line:

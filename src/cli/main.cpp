@@ -1,7 +1,7 @@
 // librethermal-cli: the analysis without the window.
 //   librethermal-cli --report FILE...         text exports (.txt/.csv), TA Instruments Q series (.001) and TRIOS (.tri, .xls) files or our run files (.json)
 //   librethermal-cli --report --example       the simulated TGA (LFP cathode in air)
-//   librethermal-cli --report --example-dsc   the simulated DSC (PE/PP separator)
+//   librethermal-cli --report --example-dsc   the simulated DSC (PE/PP film)
 //   librethermal-cli --json OUT FILE          the analysed run as our run file
 #include "core/analysis.h"
 #include "core/runfile.h"

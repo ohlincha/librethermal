@@ -1,10 +1,10 @@
 # LibreThermal: design (draft, 2026-12-21)
 
 Analysis only (no instrument control) of thermogravimetry (TGA/TG, with DTG) and differential scanning
-calorimetry (DSC), for battery materials first: binder burn-off (PVDF, CMC), carbon content, residual solvent and
-water, lithium salts, separator melting and shrinkage. One program for every thermal instrument (lab rule: one
+calorimetry (DSC), binder burn-off (PVDF, CMC), carbon content, residual solvent and
+water, lithium salts, melting and shrinkage of polymer films. One program for every thermal instrument (lab rule: one
 program per kind of instrument), with one reader per vendor's files. C++17/Qt6 like the others; the analysis in
-`src/core` so that other programs can link it.
+`src/core`, without a window, so that other programs can link it.
 
 ## Files
 - **First:** text/CSV exports (columns found by header words and units: time, temperature, mass mg or %,
@@ -27,7 +27,7 @@ program per kind of instrument), with one reader per vendor's files. C++17/Qt6 l
 ## DSC
 - Baseline (linear or sigmoidal under a peak), peak onset, peak, end, enthalpy (J/g) from the peak area, glass
   transition (midpoint, ΔCp); heating/cooling segments separate.
-- Separator checks: melting onset and peak (PE ~ 130 °C, PP ~ 160 °C; references verified before use).
+- Polymer film checks: melting onset and peak (PE ~ 130 °C, PP ~ 160 °C; references verified before use).
 
 ## Checks and answers
 - src/core/checks: the findings (Note / Warning / Stop; a Stop blocks the result), kept in the run file.
@@ -42,7 +42,7 @@ program per kind of instrument), with one reader per vendor's files. C++17/Qt6 l
 - ASTM E2550-26, Thermal stability by thermogravimetry (onset as a screening value only).
 
 ## Offline simulator
-Simulated TGA of an LFP cathode (water, PVDF, carbon in air) and a DSC of a PE/PP separator, accelerated, so the
+Simulated TGA of an LFP cathode (water, PVDF, carbon in air) and a DSC of a PE/PP film, accelerated, so the
 whole program can be tried without files.
 
 ## Questions

@@ -47,7 +47,7 @@ QVector<SimPeak> simulatedDscHeatingPeaks() { return {{135, 60}, {165, 40}}; }
 
 Run simulateDsc(unsigned seed) {
     Run r;
-    r.name = QStringLiteral("Simulated PE/PP separator");
+    r.name = QStringLiteral("Simulated PE/PP film");
     r.format = QStringLiteral("simulated");
     r.sampleMass = 5.0;
     r.exoUp = Stated::Yes;
