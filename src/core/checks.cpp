@@ -121,8 +121,8 @@ Findings checkTga(const Run &run, const TgaResult &r, const TgaSettings &s) {
     for (const HoldLoss &h : r.holds) {
         if (std::abs(h.earlyPct) >= kEarlyLossPct && h.segment == r.segment + 1)
             out << make(Finding::Note,
-                        QStringLiteral("The hold at %1 begins in the last points of the ramp: the residue at the end of the ramp is already %2 % (of %3) lower for that reason.")
-                            .arg(deg(h.temp)).arg(h.earlyPct, 0, 'f', 2).arg(reference),
+                        QStringLiteral("The hold at %1 begins in the last points of the ramp: the residue at the end of the ramp is already %2 % (of %3) %4 for that reason.")
+                            .arg(deg(h.temp)).arg(std::abs(h.earlyPct), 0, 'f', 2).arg(reference, h.earlyPct > 0 ? QStringLiteral("lower") : QStringLiteral("higher")),
                         QStringLiteral("Use the loss and the residue of the hold; their sum is the residue before the hold."));
         if (!h.gasToAir) continue;
         const QString lost = QStringLiteral("Loss after the change to air at %1 (%2 % of %3)").arg(deg(h.temp)).arg(h.lossPct, 0, 'f', 2).arg(reference);
@@ -132,7 +132,7 @@ Findings checkTga(const Run &run, const TgaResult &r, const TgaSettings &s) {
         else
             out << make(Finding::Note,
                         lost + (h.temp < kOrganicsGoneC ? QStringLiteral(": carbon or organic matter") : QStringLiteral(": mostly carbon")) +
-                            QStringLiteral(" left after the inert ramp. The residue (%1 %) is ash or oxide if the mass is constant at the end of the hold.").arg(h.residuePct, 0, 'f', 2),
+                            QStringLiteral(" left after the inert ramp. The residue (%1 % of %2) is ash or oxide if the mass is constant at the end of the hold.").arg(h.residuePct, 0, 'f', 2).arg(reference),
                         QStringLiteral("Metals or metal compounds that gain mass on oxidation make the carbon too low; a compound still decomposing at the end of the ramp makes it too high."));
     }
     return out;

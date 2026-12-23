@@ -295,13 +295,13 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
         const double T = median(slice(run.temp, g.begin, g.end));
         const Segment &before = run.segments[k - 1];
         int first = g.begin;
-        while (before.type != SegmentType::Isothermal && first > before.begin && std::abs(run.temp[first - 1] - T) <= 0.5 &&
+        while (!run.segmentsFromFile && before.type != SegmentType::Isothermal && first > before.begin && std::abs(run.temp[first - 1] - T) <= 0.5 &&
                (g.begin - first < 3 || (run.hasTime() && run.time[g.begin] - run.time[first - 1] <= 30)))
             --first;
         const double loss = r.massPct[first] - r.massPct[g.end - 1];
         if (!(loss >= st.minStepPct) || loss < 3 * robustSigma(diff)) continue;
         r.holds << HoldLoss{k, T, loss, first < g.begin ? r.massPct[first] - r.massPct[g.begin - 1] : 0, r.massPct[g.end - 1], g.atmosphere,
-                            g.atmosphere == Atmosphere::Air && run.segments[k - 1].atmosphere == Atmosphere::Inert};
+                            g.atmosphere == Atmosphere::Air && S.atmosphere == Atmosphere::Inert && run.segments[k - 1].atmosphere == Atmosphere::Inert};
     }
     r.ok = true;
     return r;

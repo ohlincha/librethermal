@@ -291,7 +291,7 @@ bool readTaTriosXls(const QByteArray &bytes, const QString &name, Run *run, QStr
     if (placeUnknown)
         run->notes << QStringLiteral("The purge gas changes during the run, but the file does not show clearly where; enter the atmosphere of each segment.");
     // the few points stored while the gas is switched belong to the step that follows with the same gas
-    for (int k = int(tables.size()) - 2; k >= 0; --k)
+    for (int k = 0; k + 1 < tables.size(); ++k)
         if (!triosGases(tables[k].title).isEmpty() && gases[k] == gases[k + 1])
             for (int &id : ids)
                 if (id == k) id = k + 1;

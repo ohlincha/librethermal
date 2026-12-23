@@ -105,6 +105,7 @@ QByteArray runToJson(const Run &run, const Settings &s, const Analysis &a) {
                            {"notes", QJsonArray::fromStringList(run.notes)},
                            {"data", data},
                            {"segments", segs},
+                           {"segmentsFromFile", run.segmentsFromFile},
                            {"settings", settings},
                            {"results", results}};
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
@@ -164,6 +165,7 @@ bool runFromJson(const QByteArray &json, Run *run, Settings *s, QString *error) 
         seg.tStart = run->temp[seg.begin], seg.tEnd = run->temp[seg.end - 1];
         run->segments << seg;
     }
+    run->segmentsFromFile = o["segmentsFromFile"].toBool();
     if (run->segments.isEmpty()) detectSegments(run);
     const QJsonObject st = o["settings"].toObject(), t = st["tga"].toObject(), c = st["dsc"].toObject();
     *s = Settings{};

@@ -544,6 +544,7 @@ void detectSegments(Run *run, const QVector<int> &ids) {
         for (int i = 1; i <= n; ++i)
             if (i == n || ids[i] != ids[a]) ranges << qMakePair(a, i), a = i;
     }
+    run->segmentsFromFile = !ranges.isEmpty();
     QVector<SegmentType> type;
     if (ranges.isEmpty()) {
         // local rate of the temperature programme, classified; short runs merged into their neighbours

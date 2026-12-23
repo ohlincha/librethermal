@@ -45,7 +45,7 @@ struct HoldLoss {
     double earlyPct = 0;             // the part of it that lies in the segment before (segments found from the rate end late)
     double residuePct = NAN;         // at the end of the hold
     Atmosphere atmosphere = Atmosphere::Unknown;
-    bool gasToAir = false;           // the segment before was inert, this one is oxidising
+    bool gasToAir = false;           // the ramp and the segment before were inert, this one is oxidising
 };
 
 struct TgaResult {

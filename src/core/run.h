@@ -43,6 +43,7 @@ struct Run {
     Stated blankCorrected = Stated::Unknown;   // blank crucible / buoyancy subtracted
     Stated exoUp = Stated::Unknown;            // DSC sign convention as the file states it
     QVector<Segment> segments;
+    bool segmentsFromFile = false;   // their limits are the file's; otherwise found from the temperature, to about half a minute
     QStringList notes;          // what the reader assumed or dropped
 
     int size() const { return int(temp.size()); }

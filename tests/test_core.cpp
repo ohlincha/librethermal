@@ -1250,6 +1250,16 @@ void testTriosXls() {
     check(read(f) && r.segments[0].atmosphere == Atmosphere::Unknown, "a gas named only after the ramp");
     f = good, f.sheets[2].rows[0][0] = "Isothermal 5,0 min";
     check(read(f) && r.segments[0].type == SegmentType::Heating, "a ramp named isothermal");
+    f = good;   // the gas is changed in two steps, each with a few points
+    f.sheets[0].rows[3][1] = f.sheets[0].rows[3][1].toString().replace("; Isothermal", "; Blend Channel B (Air) at 100% with Channel A (Ar); Isothermal");
+    XlsFile::Sheet g2 = f.sheets[3];
+    g2.name = "gas 2", g2.rows[0][0] = "Blend Channel B (Air) at 100% with Channel A (Ar)", g2.rows.remove(3, 2), f.sheets[3].rows.resize(5);
+    f.sheets << g2;
+    check(read(f) && r.segments.size() == 2 && r.segments[1].begin == 1707 && r.segments[1].atmosphere == Atmosphere::Air, "two changes of gas belong to the hold", r.segments.size());
+    Settings hs;
+    const Analysis ha = analyse(r, &hs);
+    check(r.segmentsFromFile && ha.tga.holds.size() == 1 && ha.tga.holds[0].gasToAir && ha.tga.holds[0].earlyPct == 0, "xls: loss in air, from the file's limit of the hold");
+    if (ha.tga.holds.size() == 1) near(ha.tga.holds[0].lossPct, 200 / 9.8, 0.1, "xls: size of the loss in air");
     f = good, f.sheets[2].rows[3][0] = QVariant();
     refused(f.bytes(), "number is missing", "no first time");
 
@@ -1356,6 +1366,15 @@ void testHoldLoss() {
     check(gain.tga.ok && gain.tga.holds.isEmpty(), "mass gain in air: no row");
     const Analysis inert = analyse(rampThenHold(N, N, 3), &s);
     check(inert.tga.holds.size() == 1 && !inert.tga.holds[0].gasToAir && !hasFinding(inert.findings, Finding::Note, "carbon"), "hold in nitrogen: a row, no note");
+    {   // ramp in air, cooling in inert gas, hold in air: not after an inert ramp
+        Run c = rampThenHold(A, A, 3);
+        const int from = c.segments[1].begin, mid = from + 40;
+        Segment cool = c.segments[1];
+        cool.end = mid, cool.type = SegmentType::Cooling, cool.atmosphere = N, c.segments[1].begin = mid;
+        c.segments.insert(1, cool);
+        const Analysis x = analyse(c, &s);
+        check(x.tga.holds.size() == 1 && !x.tga.holds[0].gasToAir, "ramp in air, then inert, then air: no carbon note");
+    }
     const Analysis air = analyse(rampThenHold(A, A, 3), &s);
     check(air.tga.holds.size() == 1 && !hasFinding(air.findings, Finding::Note, "carbon"), "air throughout: a row, no note");
     s.tga.minStepPct = 5;
