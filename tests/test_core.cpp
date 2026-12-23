@@ -410,7 +410,7 @@ void testAssessment() {
         Run flat = r;   // nothing else found: then the answers say so
         for (int i = 0; i < flat.size(); ++i) flat.heatFlow[i] = 1;
         const Analysis f = analyse(flat, &s);
-        check(f.peaks.isEmpty() && says(f.assessment, "Heat", Level::No, "No glass transition was found in the window.", "Choose a window", true), "only a failed window");
+        check(f.peaks.isEmpty() && says(f.assessment, "Heat", Level::No, "The glass-transition window gave no result.", "Choose a window", true), "only a failed window");
         s.glassWindows[0].segment = 99;
         check(reportText(r, s, analyse(r, &s)).contains(QLatin1String("no such segment")), "window in a segment that is not there");
     }
@@ -440,6 +440,27 @@ void testAssessment() {
         s.dsc.exoUp = true;
         const Assessment b = analyse(g, &s, false).assessment;
         check(says(b, "Heat", Level::Check, "all signs are swapped", "Set Sign to exo down", true) && marks(b, Mark::Glass, 0, "sign", Mark::Heat, "Sign of ΔCp may be wrong"), "sign: ΔCp too");
+    }
+    {   // no enthalpy, but the type of the peak still depends on the sign that is set
+        Run r = simulateDsc();
+        r.sampleMass = NAN;
+        Settings s;
+        s.dsc.exoUp = false;
+        check(marks(analyse(r, &s, false).assessment, Mark::Peak, 0, "sign", Mark::Direction, "Type may be wrong: exo down is set"), "sign swapped without a sample mass");
+        r.sampleMass = 0.4;
+        check(marks(of(r).assessment, Mark::Peak, 0, "mass", Mark::Heat, "ΔH ± 5 %"), "0.4 mg: the limit is included");
+    }
+    {   // assess() on results given directly: steps that run into each other on both sides, drift against a step residue
+        Run r = runOf(tgaProgramme(0, 30, 600, 10, [](double T) { return 10 * (1 - 0.9 * logistic(T, 300, 10)); }));
+        Settings s;
+        TgaResult t = analyse(r, &s).tga;
+        t.steps = {t.steps[0], t.steps[0], t.steps[0]};
+        for (int k = 0; k < 3; ++k) t.steps[k].overlapsPrevious = k > 0, t.steps[k].onset = 300, t.steps[k].endset = 320;
+        check(marks(assess(r, t, {}, {}, {}, s.tga, s.dsc), Mark::Step, 1, "overlap", Mark::Temps, "Onset and endset hidden under steps 1 and 3"), "middle step: both ends");
+        t.steps.resize(1);
+        t.steps[0].overlapsPrevious = false, t.driftPct = -0.6, t.steps[0].lossPct = 95, t.steps[0].residuePct = 5, t.residuePct = 10;
+        const Assessment d = assess(r, t, {}, {}, {Finding{Finding::Warning, {}, {}, QStringLiteral("drift")}}, s.tga, s.dsc);
+        check(says(d, "Mass losses", Level::Check, "so the residue after step 1 may be off", "settle") && marks(d, Mark::Step, 0, "drift", Mark::Residue, "Residue uncertain"), "drift: step residue in row and answer");
     }
     {   // a Stop: every answer says why, in the report too; the same words in the run file
         Run r;

@@ -84,6 +84,9 @@ void setMarks(QTableWidget *t, int r, const QVector<const Mark *> &marks, const 
             }
     }
     auto *it = new QTableWidgetItem(keep(rowText(marks)));
+    QFont small = t->font();   // a note in two lines at most
+    small.setPixelSize(13);
+    it->setFont(small);
     it->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     it->setForeground(worst == Level::Ok ? QBrush(Theme::current().muted) : QBrush(levelColour(worst)));
     t->setItem(r, whatOf.size(), it);
@@ -565,6 +568,10 @@ void MainWindow::refresh() {
 // the table as high as its rows (up to half of the space), the plot gets the rest
 void MainWindow::fitResults() {
     results_->resizeRowsToContents();
+    const int last = results_->columnCount() - 1, width = results_->columnWidth(last) - 24;   // the cell's padding is not in Qt's row height
+    for (int k = 0; k < results_->rowCount(); ++k)
+        if (const auto *it = results_->item(k, last); it && !it->text().isEmpty())
+            results_->setRowHeight(k, std::max(results_->rowHeight(k), QFontMetrics(it->font()).boundingRect(QRect(0, 0, width, 1000), Qt::TextWordWrap, it->text()).height() + 6));
     int h = results_->horizontalHeader()->height() + 2 * results_->frameWidth() + 4;
     for (int k = 0; k < results_->rowCount(); ++k) h += results_->rowHeight(k);
     const int all = split_->height() - split_->handleWidth();

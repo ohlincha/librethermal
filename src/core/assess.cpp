@@ -122,6 +122,7 @@ struct Builder {
         // overlap: between the two steps the mass keeps falling at the DTG minimum; that part can belong to either
         QVector<QVector<Cell>> overlapRows;
         QVector<int> hit;      // steps whose loss it changes, in the group of overlapping steps first ... k
+        QVector<std::pair<bool, bool>> under(r.steps.size());   // onset, endset hidden under the neighbour
         int first = -1;
         QVector<double> effect(r.steps.size(), 0.0);   // of the overlap on each step
         for (int k = 1; k <= count; ++k) {
@@ -138,8 +139,7 @@ struct Builder {
                     }
                 if (pair && first < 0) first = k - 1;
                 if (crossed) {
-                    mark(Mark::Step, k - 1, Mark::Temps, Level::Check, kUnknownEffect, "overlap", QStringLiteral("Endset hidden under step %1").arg(k + 1));
-                    mark(Mark::Step, k, Mark::Temps, Level::Check, kUnknownEffect, "overlap", QStringLiteral("Onset hidden under step %1").arg(k));
+                    under[k - 1].second = under[k].first = true;
                     tempWhy << Cause{kUnknownEffect, QStringLiteral("Steps %1 and %2 run into each other, so the endset of step %1 and the onset of step %2 are uncertain.").arg(k).arg(k + 1),
                                      QStringLiteral("Use only their DTG peaks.")};
                 }
@@ -159,6 +159,14 @@ struct Builder {
             lossWhy << Cause{*std::max_element(effect.begin() + first, effect.begin() + last + 1), upper(names) + QStringLiteral(" overlap, so the loss of %1 is uncertain.").arg( hit.size() == last - first + 1 ? QStringLiteral("each") : numbered("step", hit)),
                              QStringLiteral("Report %1 together: %2 % of %3.").arg(names, both, ref)};
             hit.clear(), first = -1;
+        }
+
+        for (int k = 0; k < count; ++k) {
+            const auto [onset, endset] = under[k];
+            if (!onset && !endset) continue;
+            mark(Mark::Step, k, Mark::Temps, Level::Check, kUnknownEffect, "overlap",
+                 onset && endset ? QStringLiteral("Onset and endset hidden under steps %1 and %2").arg(k).arg(k + 2)
+                 : onset ? QStringLiteral("Onset hidden under step %1").arg(k) : QStringLiteral("Endset hidden under step %1").arg(k + 2));
         }
 
         // DTG peak against the noise
@@ -219,8 +227,11 @@ struct Builder {
                 mark(Mark::Step, 0, Mark::Loss, Level::Check, effect, "drift", QStringLiteral("Loss uncertain: %1 % %2 just before").arg(size, way));
             }
             for (int k = 0; k < count; ++k)
-                if (matters(r.driftPct, r.steps[k].residuePct))
+                if (matters(r.driftPct, r.steps[k].residuePct)) {
+                    effect = std::max(effect, share(r.driftPct, r.steps[k].residuePct));
+                    if (!matters(r.driftPct, r.residuePct)) of << QStringLiteral("the residue after step %1").arg(k + 1);
                     mark(Mark::Step, k, Mark::Residue, Level::Check, share(r.driftPct, r.steps[k].residuePct), "drift", QStringLiteral("Residue uncertain: %1 % %2 at the start").arg(size, way));
+                }
             if (matters(r.driftPct, r.residuePct)) {
                 of << QStringLiteral("the residue");
                 mark(Mark::RampResidue, 0, Mark::Residue, Level::Check, share(r.driftPct, r.residuePct), "drift", QStringLiteral("Residue uncertain: %1 % %2 at the start").arg(size, way));
@@ -334,7 +345,7 @@ struct Builder {
             heat.text = QStringLiteral("No peak was found.");
             if (!failed.isEmpty()) {   // only windows without a result
                 heat.level = temps.level = Level::No;
-                heat.text = temps.text = QStringLiteral("No glass transition was found in the window%1.").arg(failed.size() > 1 ? QStringLiteral("s") : QString());
+                heat.text = temps.text = QStringLiteral("The glass-transition window%1 gave no result.").arg(failed.size() > 1 ? QStringLiteral("s") : QString());
                 heat.todo = temps.todo = QStringLiteral("Choose a window with straight parts before and after the step.");
             }
             a.answers << heat;
@@ -350,11 +361,12 @@ struct Builder {
         const QString quantity = count == 0 ? QStringLiteral("ΔCp") : QStringLiteral("ΔH");
         const bool swapped = run.exoUp != Stated::Unknown && (run.exoUp == Stated::Yes) != st.exoUp;
         if (!any) {   // one cause for all peaks
+            for (int k = 0; k < count && swapped; ++k) mark(Mark::Peak, k, Mark::Direction, Level::Check, 1, "sign", QStringLiteral("Type may be wrong: exo %1 is set, not as in the file").arg(exo));
             heat.level = Level::No;
             if (!run.heatFlowUnknownUnit.isEmpty())
                 heat.text = QStringLiteral("No %1: the heat flow unit \"%2\" is not known.").arg(quantity, run.heatFlowUnknownUnit), heat.todo = QStringLiteral("Export the heat flow in mW or W/g.");
             else if (run.heatFlowArbitrary)
-                heat.text = QStringLiteral("No %1: the heat flow is not calibrated.").arg(quantity), heat.todo = QStringLiteral("Export the calibrated heat flow (mW or W/g).");
+                heat.text = QStringLiteral("No %1: the heat flow is not calibrated.").arg(quantity), heat.todo = QStringLiteral("Export the calibrated heat flow.");
             else if (!run.hasTime())
                 heat.text = QStringLiteral("No %1: the file has no time column.").arg(quantity), heat.todo = QStringLiteral("Export the time too.");
             else if (!(run.sampleMass > 0))
@@ -372,7 +384,7 @@ struct Builder {
                 why << Cause{1, QStringLiteral("The file says exo %1, but exo %2 is set: all signs are swapped.").arg(st.exoUp ? QStringLiteral("down") : QStringLiteral("up"), exo),
                              QStringLiteral("Set Sign to exo %1.").arg(st.exoUp ? QStringLiteral("down") : QStringLiteral("up"))};
             const double weighing = kWeighingMg / run.sampleMass;
-            const bool light = weighing >= kWeighingMatters;   // false when the mass is not known (heat flow in W/g)
+            const bool light = weighing > kWeighingMatters - 1e-9;   // false when the mass is not known (heat flow in W/g)
             if (light)
                 why << Cause{weighing, QStringLiteral("A weighing error of %1 mg changes every %2 by %3 %.").arg(kWeighingMg).arg(quantity, f(100 * weighing, 0)), QStringLiteral("Use more sample.")};
             for (int k = 0; k < glass.size(); ++k) {   // ΔCp is calculated with the mean rate of the segment

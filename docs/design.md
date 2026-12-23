@@ -33,7 +33,8 @@ program per kind of instrument), with one reader per vendor's files. C++17/Qt6 l
 - src/core/checks: the findings (Note / Warning / Stop; a Stop blocks the result), kept in the run file.
 - src/core/assess: what is shown. At most three answers per analysis, marks at the numbers, tables for Details; the same
   words in the window, report, CLI and run file (`results.assessment`). A fault marks a number from 10 % of its value on
-  (`kMatters`); the effect of a missing blank is estimated for the run (`blankShiftMg`).
+  (`kMatters`); the answer and each number tell only the fault with the largest effect (`Mark::effect`), Details all. A
+  glass-transition window without a result fails only its own row. The effect of a missing blank is estimated for the run (`blankShiftMg`).
 
 ## Standards (general principles; the programme follows their definitions)
 - ISO 11358-1:2022, Plastics — Thermogravimetry (TG) of polymers — Part 1: General principles.
