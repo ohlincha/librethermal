@@ -200,7 +200,7 @@ DscPeak peakWith(const Run &run, const Window &w, const DscSettings &s) {
                     // or, when both leave the line between the window's ends, the baseline is curved, which moves the area by two thirds
                     // of that; the curve does not tell which
                     const double share = differ * wide * wide / 8 / areaT;
-                    if (share < 0.3 && std::min(std::abs(pre.line.b - chord), std::abs(post.line.b - chord)) > 0.25 * differ) p.edgeShare = std::max(p.edgeShare, 2 * share / 3);
+                    if (std::min(std::abs(pre.line.b - chord), std::abs(post.line.b - chord)) > 0.25 * differ) p.edgeShare = std::max(p.edgeShare, 2 * share / 3);
                     (std::abs(pre.line.b) > std::abs(post.line.b) ? pre : post).used = false, p.tangentLeftOut = true;
                 }
             }
@@ -286,6 +286,15 @@ DscPeak peakWith(const Run &run, const Window &w, const DscSettings &s) {
     };
     const int first = outer(i0, lead, 1, 1), last = outer(i1, trail, -1, -1);
     p.overlapping = first != lead || last != trail;
+    // two peaks of about the same height: the outer flanks are the steepest anyway, and a valley lies between them
+    if (first >= 0 && last > first) {
+        const double least = std::max(8 * noise, 0.1 * std::min(std::abs(v[first - i0]), std::abs(v[last - i0])));
+        bool fell = false;
+        for (int i = first; i <= last && !p.overlapping; ++i) {
+            fell |= v[i - i0] < -least;
+            p.overlapping = fell && v[i - i0] > least;
+        }
+    }
     lead = first, trail = last;
     const auto meets = [&](int i) {   // the temperature where the tangent at point i meets the baseline; none beyond the segment
         double at = NAN;
@@ -384,7 +393,7 @@ GlassTransition analyseGlass(const Run &run, const Window &w, const DscSettings 
     }
     if (std::isfinite(gt.midpoint)) {
         gt.step = post.at(gt.midpoint) - pre.at(gt.midpoint);
-        if (perGram && std::isfinite(g.rate) && std::abs(g.rate) > 0) gt.deltaCp = (T[i1] > T[i0] ? 1 : -1) * gt.step / (g.rate / 60);   // above minus below the transition, on cooling, too
+        if (perGram && std::isfinite(g.rate) && std::abs(g.rate) > 0) gt.deltaCp = gt.step / (std::abs(g.rate) / 60);   // above minus below the transition, on cooling, too
         else if (!perGram) gt.error = QStringLiteral("Sample mass not known: no ΔCp.");
         else gt.error = QStringLiteral("No heating rate: no ΔCp.");
     }

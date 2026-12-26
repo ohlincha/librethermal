@@ -22,8 +22,9 @@ Analysis analyse(const Run &run, Settings *s, bool followFile) {
         for (DscPeak &p : a.peaks)
             for (const DscPeak &q : a.peaks) {
                 if (!p.ok || !q.ok || p.window.segment != q.window.segment) continue;
-                if (q.ip > p.ip && q.i0 - p.i1 < p.i1 - p.i0) p.endShare[1] = 0;
-                if (q.ip < p.ip && p.i0 - q.i1 < p.i1 - p.i0) p.endShare[0] = 0;
+                const auto beside = [&](int a, int b) { return b <= a || std::abs(run.temp[b] - run.temp[a]) <= 5; };   // the 5 K that are looked at
+                if (q.ip > p.ip && beside(p.i1, q.i0)) p.endShare[1] = 0;
+                if (q.ip < p.ip && beside(q.i1, p.i0)) p.endShare[0] = 0;
             }
         for (const Window &w : s->glassWindows) a.glass << analyseGlass(run, w, s->dsc);
         a.findings << checkDsc(run, a.peaks, a.glass, s->dsc);

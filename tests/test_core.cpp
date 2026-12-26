@@ -1740,6 +1740,11 @@ void testNumbers() {
         check(!p.overlapping, "a tail at the window's end is no peak");
         near(p.onset, 140.4, 2, "a tail at the window's end: onset");
     }
+    for (double second : {50.0, 40.0}) {   // two peaks of about the same height: the outer flanks are the steepest, still said
+        Curve c;
+        c.flow = [=](double x) { return 0.2 + beta * (50 * bell(x, 150, 2) + second * bell(x, 156, 2)); };
+        check(analysePeak(curveRun(c), Window{0, 135, 170}, endoUp(BaselineKind::Linear)).overlapping, "two peaks of about the same height: said", second);
+    }
     // a second peak on either side in the same window: the onset was that of the largest peak, the endset, too
     for (double other : {130.0, 170.0}) {
         Curve c;
