@@ -4,9 +4,9 @@
 instrument. It reads exported runs and reports mass-loss steps, DSC peaks, enthalpies and glass transitions, and
 says which numbers can be reported and what to do about the others.
 
-**Latest release: [0.1.3](https://github.com/ohlincha/librethermal/releases/latest)** (24 December 2026): The simulated DSC run is called PE/PP film; nothing else changed. 0.1.2: opens TA Instruments files (Q series `.001`; TRIOS `.tri` and
-`.xls` exports of a TGA); a mass loss in air after an inert ramp has its own row, so carbon and ash are told apart; warnings are
-shown at the number they concern, with two short answers per run. Tried on files of the SDT Q600 and the TGA 5500; other instruments
+**Latest release: [0.1.4](https://github.com/ohlincha/librethermal/releases/latest)** (26 December 2026): corrects enthalpies with the sigmoidal baseline when two DSC peaks lie close together; the whole window can be driven from the command line; every number says what it is. [Earlier versions](CHANGELOG.md)
+
+Opens files of TA Instruments (Q series `.001`, TRIOS `.tri` and `.xls`). Tried on files of the SDT Q600 and the TGA 5500; other instruments
 and TRIOS versions may be refused with a reason.
 
 ![LibreThermal on its simulated TGA run](docs/screenshot.png)
@@ -50,6 +50,9 @@ On the command line:
     librethermal-cli --report --example        (simulated TGA)
     librethermal-cli --report --example-dsc    (simulated DSC)
     librethermal-cli --json OUT.json FILE
+
+`librethermal-cli --remote COMMAND` drives the open window: everything in it has a command, and the answers are JSON
+(`--remote help` lists them). For scripts and AI agents: [AGENTS.md](AGENTS.md).
 
 ## Build
 

@@ -31,6 +31,7 @@ struct DscPeak {
     double onset = NAN, peakT = NAN, endset = NAN;   // °C
     double enthalpy = NAN;          // J/g, positive for endothermic
     double area = NAN;              // mJ (when the signal is in mW) or J/g (W/g)
+    bool tangentLeftOut = false;    // sigmoidal baseline: the signal beside the window is no baseline (another peak), its tangent is not used
     double height = NAN;            // peak height above the baseline, in the signal's units (endothermic positive)
 };
 

@@ -6,6 +6,7 @@
 //   LIBRETHERMAL_SHOT=out.png[,SECONDS]  save a screenshot of the window and quit
 #include "app/theme.h"
 #include "gui/mainwindow.h"
+#include "gui/remote.h"
 
 #include <QApplication>
 #include <QIcon>
@@ -22,6 +23,8 @@ int main(int argc, char **argv) {
     Theme::apply(&app, Theme::saved("LIBRETHERMAL_THEME"));
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
     MainWindow w;
+    Remote remote(&w);   // librethermal-cli --remote COMMAND
+    if (QString why; !remote.listen(&why)) qInfo("%s", qPrintable(why));
     w.resize(1536, 864);
     w.show();
     if (app.arguments().size() > 1) w.openFile(app.arguments().at(1));

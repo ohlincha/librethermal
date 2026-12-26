@@ -23,9 +23,12 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     MainWindow();
-    void openFile(const QString &path);
+    void openFile(const QString &path) { QString why; if (!openRun(path, &why)) tell(QStringLiteral("Open"), why); }
     void showDetails();            // the tables behind the answers
     void showExample(int which);   // 0: TGA in air, 1: TGA inert, 2: DSC; at once, no replay
+
+signals:
+    void simulated();   // the simulation has ended
 
 protected:
     void dragEnterEvent(QDragEnterEvent *e) override;
@@ -34,6 +37,16 @@ protected:
     void resizeEvent(QResizeEvent *e) override;
 
 private:
+    friend class Remote;   // librethermal-cli --remote (gui/remote.h)
+    bool openRun(const QString &path, QString *why);
+    bool saveRunTo(const QString &path, QString *why);
+    bool saveReportTo(const QString &path, QString *why);
+    bool addGlass(int segment, double from, double to, QString *why);
+    void removeGlass(int row);
+    void tell(const QString &title, const QString &text);
+    QString massBasis() const;   // "initial mass" or "mass at 120 °C"
+    QStringList tableHeads(bool dsc) const, tableMeaning(bool dsc) const;
+    void setHeads(bool dsc);
     // followFile: take the DSC sign convention from the file (a fresh export), not for our own saved runs
     void setRun(const thermal::Run &run, const thermal::Settings &s, bool followFile = true);
     void fromWidgets();      // the widgets into run_ / settings_
@@ -80,5 +93,5 @@ private:
     QTextBrowser *detailsText_ = nullptr;
     QFrame *left_ = nullptr;
     QSplitter *split_ = nullptr;
-    QAction *open_ = nullptr, *save_ = nullptr, *report_ = nullptr;
+    QAction *open_ = nullptr, *save_ = nullptr, *report_ = nullptr, *showLeft_ = nullptr;
 };

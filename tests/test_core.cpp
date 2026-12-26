@@ -306,7 +306,7 @@ void testAssessment() {
     {   // all well: said, with what was checked
         const Assessment a = of(simulateTga()).assessment;
         check(says(a, "Mass losses", Level::Ok, "3 mass losses and the residue") && says(a, "Temperatures", Level::Ok, "3 steps at 10.0 K/min"), "good TGA: both answers");
-        check(a.marks.isEmpty() && a.checkedTga.startsWith(QLatin1String("Checked: noise")), "good TGA: no mark");
+        check(a.marks.isEmpty() && a.checkedTga.startsWith(QLatin1String("Checked: DTG noise")), "good TGA: no mark");
         const Assessment d = of(simulateDsc()).assessment;
         check(says(d, "Heat", Level::Ok, "ΔH of 4 peaks", "", true) && says(d, "Temperatures", Level::Ok, "4 events", "", true) && d.marks.isEmpty(), "good DSC: both answers");
     }
@@ -316,7 +316,7 @@ void testAssessment() {
         check(big.checkedTga.contains(QLatin1String("Not stated: blank")) && detailsText(big).contains(QLatin1String("No blank (buoyancy) correction stated")), "... but said below and in Details");
         const Assessment low = of(runOf(tgaProgramme(0, 30, 700, 10, [](double T) { return 2 * (1 - 0.99 * logistic(T, 400, 4)); }), Stated::No)).assessment;
         check(says(low, "Mass losses", Level::Check, "Without a blank run, the residue is uncertain by about 2.0 % of the initial mass.", "Subtract a blank run."), "2 mg: the residue");
-        check(marks(low, Mark::RampResidue, 0, "blank", Mark::Residue, "Residue below its uncertainty (2.0 %)") && marks(low, Mark::Step, 0, "blank", Mark::Residue, "Residue below its uncertainty") && marksAbout(low, "blank") == 2, "2 mg: mark on the residue in both rows");
+        check(marks(low, Mark::RampResidue, 0, "blank", Mark::Residue, "Residue below its uncertainty (2.0 % of the initial mass)") && marks(low, Mark::Step, 0, "blank", Mark::Residue, "Residue below its uncertainty") && marksAbout(low, "blank") == 2, "2 mg: mark on the residue in both rows");
         check(says(low, "Temperatures", Level::Ok, "1 step"), "the blank does not touch the temperatures");
         near(blankShiftMg(30, 700), 0.040, 0.001, "estimated effect of a blank");
         Run r = runOf(tgaProgramme(0, 30, 700, 10, [](double T) { return 10 * (1 - 0.3 * logistic(T, 400, 10)); }), Stated::Unknown);
@@ -368,7 +368,7 @@ void testAssessment() {
         Settings s;
         s.dsc.exoUp = false;
         Analysis a = analyse(r, &s, false);
-        check(says(a.assessment, "Heat", Level::Check, "The file says exo up, but exo down is set", "Set Sign to exo up", true) && marks(a.assessment, Mark::Peak, 0, "sign", Mark::Heat | Mark::Direction, "Sign of ΔH and type may be wrong"), "sign swapped");
+        check(says(a.assessment, "Heat", Level::Check, "The file says exo up, but exo down is set", "Set the exothermic direction to exo up", true) && marks(a.assessment, Mark::Peak, 0, "sign", Mark::Heat | Mark::Direction, "Sign of ΔH and type may be wrong"), "sign swapped");
         r.exoUp = Stated::Unknown;
         a = of(r);
         check(says(a.assessment, "Heat", Level::Ok, "does not say which way is exothermic; up is used", "", true), "sign not stated: said, not amber");
@@ -380,7 +380,7 @@ void testAssessment() {
         check(says(of(r).assessment, "Heat", Level::No, "not calibrated", "Export the calibrated", true), "not calibrated");
         r = simulateDsc();
         r.sampleMass = 0.25;
-        check(marks(of(r).assessment, Mark::Peak, 1, "mass", Mark::Heat, "ΔH ± 8 % from weighing"), "very small DSC sample");
+        check(marks(of(r).assessment, Mark::Peak, 1, "mass", Mark::Heat, "ΔH ± 8 % of its value from weighing"), "very small DSC sample");
     }
     {   // two faults: the answer and the row tell the larger one, Details both
         auto runWith = [&](double drift, double residue) {
@@ -439,7 +439,7 @@ void testAssessment() {
         check(says(a, "Heat", Level::Check, "% too high, because it is calculated with the mean heating rate.", "constant rate", true) && marks(a, Mark::Glass, 0, "rate", Mark::Heat, "ΔCp about "), "rate at the glass transition: ΔCp");
         s.dsc.exoUp = true;
         const Assessment b = analyse(g, &s, false).assessment;
-        check(says(b, "Heat", Level::Check, "all signs are swapped", "Set Sign to exo down", true) && marks(b, Mark::Glass, 0, "sign", Mark::Heat, "Sign of ΔCp may be wrong"), "sign: ΔCp too");
+        check(says(b, "Heat", Level::Check, "all signs are swapped", "Set the exothermic direction to exo down", true) && marks(b, Mark::Glass, 0, "sign", Mark::Heat, "Sign of ΔCp may be wrong"), "sign: ΔCp too");
     }
     {   // no enthalpy, but the type of the peak still depends on the sign that is set
         Run r = simulateDsc();
@@ -692,6 +692,22 @@ void testFixes() {
         const DscPeak even = analysePeak(run(false), Window{0, 120, 180}, s), odd = analysePeak(run(true), Window{0, 120, 180}, s);
         near(even.enthalpy, 80, 1.2, "sigmoidal baseline on a stepped baseline");
         near(odd.enthalpy, 80, 1.2, "sigmoidal baseline, uneven sampling");
+    }
+    {   // two peaks close together: the tangent beside one lies on the flank of the other (0.1.3: -85 and -54 J/g instead of -55 and -36)
+        for (unsigned seed = 1; seed <= 20; ++seed) {
+            const Run r = simulateDsc(seed);
+            DscSettings s;
+            s.baseline = BaselineKind::Sigmoidal;
+            int found = 0;
+            for (int g = 0; g < r.segments.size(); ++g)
+                for (const Window &w : suggestPeaks(r, g)) {
+                    const DscPeak p = analysePeak(r, w, s);
+                    const double at = std::abs(p.peakT - 135) < 3 ? 60 : std::abs(p.peakT - 165) < 3 ? 40 : std::abs(p.peakT - 110) < 3 ? -55 : std::abs(p.peakT - 124) < 3 ? -36 : NAN;
+                    near(p.enthalpy, at, 0.03 * std::abs(at), "sigmoidal baseline beside another peak (3 %)");
+                    ++found;
+                }
+            check(found == 4, "four peaks");
+        }
     }
 }
 
@@ -1562,7 +1578,7 @@ void testHoldLoss() {
     check(hasFinding(a.findings, Finding::Note, "mostly carbon") && !hasFinding(a.findings, Finding::Warning, "carbon"), "carbon note");
     check(marks(a.assessment, Mark::Hold, 0, "carbon", 0, "Mostly C, burnt in air"), "carbon: a remark at the hold, no warning");
     const QString report = reportText(r, s, a);
-    check(report.contains(QStringLiteral("Hold at 700 °C: onset –, DTG peak –, endset –, mass loss 1")), "hold in the report");
+    check(report.contains(QStringLiteral("Hold at 700 °C: mass loss 1")), "hold in the report");
     const QByteArray json = runToJson(r, s, a);
     check(json.contains("\"holds\"") && json.contains("\"changedFromInertToAir\": true"), "hold in the run file");
     Run back;

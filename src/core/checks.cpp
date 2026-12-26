@@ -170,6 +170,9 @@ Findings checkDsc(const Run &run, const QVector<DscPeak> &peaks, const QVector<G
         const QString where = QStringLiteral("%1–%2").arg(p.window.from, 0, 'f', 0).arg(deg(p.window.to));
         if (!p.ok) out << make("peak", Finding::Stop, QStringLiteral("Peak %1: %2").arg(where, p.error), QStringLiteral("Choose a wider window."));
         else if (!p.error.isEmpty()) out << make("peak", Finding::Note, QStringLiteral("Peak %1: %2").arg(where, p.error));
+        if (p.ok && p.tangentLeftOut)
+            out << make("peak", Finding::Note, QStringLiteral("Peak %1: no straight baseline beside it, for example because of another peak.").arg(where),
+                        QStringLiteral("Compare its enthalpy with the linear baseline."));
     }
     for (const GlassTransition &g : glass) {
         const QString where = QStringLiteral("%1–%2").arg(g.window.from, 0, 'f', 0).arg(deg(g.window.to));

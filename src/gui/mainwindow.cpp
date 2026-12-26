@@ -153,13 +153,13 @@ MainWindow::MainWindow() {
         v->setContentsMargins(0, 0, 0, 0);
         v->addWidget(section(QStringLiteral("Mass in % of"), w));
         refKind_ = new QComboBox(w);
-        refKind_->addItems({QStringLiteral("First point"), QStringLiteral("Mass at temperature")});
+        refKind_->addItems({QStringLiteral("Initial mass (first point)"), QStringLiteral("Mass at temperature")});
         v->addWidget(refKind_);
         refTemp_ = spin(w, -100, 1500, 0, 10, QStringLiteral(" °C"));
         refTemp_->setValue(120);
         v->addWidget(refTemp_);
         v->addSpacing(8);
-        v->addWidget(section(QStringLiteral("DTG window"), w));
+        v->addWidget(section(QStringLiteral("DTG smoothing window"), w));
         dtgWindow_ = spin(w, 1, 50, 1, 0.5, QStringLiteral(" K"));
         dtgWindow_->setToolTip(QStringLiteral("Savitzky–Golay derivative, second order, over this temperature span"));
         v->addWidget(dtgWindow_);
@@ -168,7 +168,7 @@ MainWindow::MainWindow() {
         smoothing_->setWordWrap(true);
         v->addWidget(smoothing_);
         v->addSpacing(8);
-        v->addWidget(section(QStringLiteral("Smallest step"), w));
+        v->addWidget(section(QStringLiteral("Smallest mass loss listed"), w));
         minStep_ = spin(w, 0.05, 50, 2, 0.1, QStringLiteral(" %"));
         v->addWidget(minStep_);
         v->addStretch(1);
@@ -178,17 +178,17 @@ MainWindow::MainWindow() {
         auto *w = new QWidget(modeSettings_);
         auto *v = new QVBoxLayout(w);
         v->setContentsMargins(0, 0, 0, 0);
-        v->addWidget(section(QStringLiteral("Sign"), w));
+        v->addWidget(section(QStringLiteral("Exothermic direction"), w));
         exo_ = new QComboBox(w);
         exo_->addItems({QStringLiteral("Exo up"), QStringLiteral("Exo down")});
         v->addWidget(exo_);
         v->addSpacing(8);
-        v->addWidget(section(QStringLiteral("Baseline"), w));
+        v->addWidget(section(QStringLiteral("Baseline under the peaks"), w));
         baseline_ = new QComboBox(w);
         baseline_->addItems({QStringLiteral("Linear"), QStringLiteral("Sigmoidal")});
         v->addWidget(baseline_);
         v->addSpacing(8);
-        v->addWidget(section(QStringLiteral("Glass transition window"), w));
+        v->addWidget(section(QStringLiteral("Glass transition"), w));
         auto *row = new QHBoxLayout;
         tgFrom_ = spin(w, -150, 600, 0, 5, QStringLiteral(" °C"));
         tgTo_ = spin(w, -150, 600, 0, 5, QStringLiteral(" °C"));
@@ -212,7 +212,7 @@ MainWindow::MainWindow() {
         tgList_ = new QListWidget(w);
         tgList_->setMaximumHeight(90);
         v->addWidget(tgList_);
-        tgEmpty_ = new QLabel(QStringLiteral("No window: set one and Add."), w);
+        tgEmpty_ = new QLabel(QStringLiteral("No window added."), w);
         tgEmpty_->setProperty("role", "muted");
         v->addWidget(tgEmpty_);
         v->addStretch(1);
@@ -229,9 +229,7 @@ MainWindow::MainWindow() {
     plot_->setLabels(QStringLiteral("Temperature (°C)"), QStringLiteral("Mass (%)"));
     plot_->setFreeZoom(true);
     plot_->setPlaceholder(QStringLiteral("Open a TGA or DSC export (File ▸ Open), or Simulate."));
-    results_ = table({QStringLiteral("Step"), QStringLiteral("Onset (°C)"), QStringLiteral("DTG peak (°C)"), QStringLiteral("Endset (°C)"),
-                      QStringLiteral("Loss (%)"), QStringLiteral("Residue (%)"), QStringLiteral("Gas"), QStringLiteral("Before you use it")},
-                     centre);
+    results_ = table(tableHeads(false), centre);
     results_->setWordWrap(true);
     results_->setTextElideMode(Qt::ElideNone);
     results_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -263,9 +261,9 @@ MainWindow::MainWindow() {
     for (const char *n : kSimNames) simKind_->addItem(QString::fromUtf8(n));
     rv->addWidget(simKind_);
     auto *row = new QHBoxLayout;
-    stop_ = new QPushButton(QStringLiteral("Stop"), right);
+    stop_ = new QPushButton(QStringLiteral("Stop simulation"), right);
     stop_->setObjectName(QStringLiteral("stop"));
-    clear_ = new QPushButton(QStringLiteral("Clear"), right);
+    clear_ = new QPushButton(QStringLiteral("Close run"), right);
     clear_->setObjectName(QStringLiteral("clear"));
     for (auto *b : {stop_, clear_}) b->setStyleSheet(QStringLiteral("min-height: 24px; padding: 5px"));
     row->addWidget(stop_);
@@ -279,11 +277,11 @@ MainWindow::MainWindow() {
     mass_->setSpecialValueText(QStringLiteral("not known"));
     blank_ = new QComboBox(right);
     blank_->addItems({QStringLiteral("Not stated"), QStringLiteral("Yes"), QStringLiteral("No")});
-    form->addRow(QStringLiteral("Mass"), mass_);
+    form->addRow(QStringLiteral("Sample mass"), mass_);
     form->addRow(QStringLiteral("Blank subtracted"), blank_);
     rv->addLayout(form);
     rv->addSpacing(6);
-    rv->addWidget(section(QStringLiteral("Segments (rate in K/min)"), right));
+    rv->addWidget(section(QStringLiteral("Segments: temperature, K/min, gas"), right));
     segments_ = table({QStringLiteral("#"), QStringLiteral("Programme"), QStringLiteral("K/min"), QStringLiteral("Atmosphere")}, right);
     segments_->horizontalHeader()->hide();   // "1  30 → 700 °C  10.0  Inert" needs no headings
     segments_->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
@@ -330,7 +328,7 @@ MainWindow::MainWindow() {
     file->addSeparator();
     file->addAction(QStringLiteral("Quit"), QKeySequence::Quit, this, &QWidget::close);
     auto *view = menuBar()->addMenu(QStringLiteral("&View"));
-    QAction *showLeft = view->addAction(QStringLiteral("Analysis panel"));
+    QAction *showLeft = showLeft_ = view->addAction(QStringLiteral("Analysis panel"));
     showLeft->setCheckable(true);
     showLeft->setChecked(true);
     connect(showLeft, &QAction::toggled, left_, &QWidget::setVisible);
@@ -357,31 +355,10 @@ MainWindow::MainWindow() {
         refresh();
     });
     connect(addTg_, &QPushButton::clicked, this, [this] {
-        const int seg = tgSeg_->currentData().toInt();
-        const double from = std::min(tgFrom_->value(), tgTo_->value()), to = std::max(tgFrom_->value(), tgTo_->value());
-        if (tgSeg_->currentIndex() < 0 || seg < 0 || seg >= run_.segments.size()) {
-            QMessageBox::information(this, QStringLiteral("Glass transition"), QStringLiteral("The run has no heating or cooling segment."));
-            return;
-        }
-        const Segment &g = run_.segments[seg];
-        const double lo = std::min(g.tStart, g.tEnd), hi = std::max(g.tStart, g.tEnd);
-        if (from >= hi || to <= lo) {
-            QMessageBox::information(this, QStringLiteral("Glass transition"),
-                                     QStringLiteral("%1 to %2 °C is outside segment %3 (%4 to %5 °C).")
-                                         .arg(from, 0, 'f', 0).arg(to, 0, 'f', 0).arg(seg + 1).arg(g.tStart, 0, 'f', 0).arg(g.tEnd, 0, 'f', 0));
-            return;
-        }
-        settings_.glassWindows << Window{seg, from, to};
-        toWidgets();
-        analyse();
+        QString why;
+        if (!addGlass(tgSeg_->currentIndex() < 0 ? -1 : tgSeg_->currentData().toInt(), tgFrom_->value(), tgTo_->value(), &why)) tell(QStringLiteral("Glass transition"), why);
     });
-    connect(removeTg_, &QPushButton::clicked, this, [this] {
-        const int r = tgList_->currentRow();
-        if (r < 0 || r >= settings_.glassWindows.size()) return;
-        settings_.glassWindows.removeAt(r);
-        toWidgets();
-        analyse();
-    });
+    connect(removeTg_, &QPushButton::clicked, this, [this] { removeGlass(tgList_->currentRow()); });
     connect(tgList_, &QListWidget::currentRowChanged, this, [this] { updateEnabled(); });
     connect(simulate_, &QPushButton::clicked, this, &MainWindow::startSimulation);
     connect(stop_, &QPushButton::clicked, this, &MainWindow::stopSimulation);
@@ -401,8 +378,8 @@ void MainWindow::toWidgets() {
     baseline_->setCurrentIndex(settings_.dsc.baseline == BaselineKind::Sigmoidal ? 1 : 0);
     tgList_->clear();
     for (const Window &w : settings_.glassWindows)
-        tgList_->addItem(QStringLiteral("%1 to %2 °C, %3").arg(w.from, 0, 'f', 0).arg(w.to, 0, 'f', 0)
-                             .arg(w.segment >= 0 && w.segment < run_.segments.size() ? segmentTypeName(run_.segments[w.segment].type) : QStringLiteral("–")));
+        tgList_->addItem(QStringLiteral("%1 to %2 °C, segment %3").arg(w.from, 0, 'f', 0).arg(w.to, 0, 'f', 0)
+                             .arg(w.segment >= 0 && w.segment < run_.segments.size() ? QString::number(w.segment + 1) : QStringLiteral("–")));
     tgList_->setVisible(tgList_->count() > 0);
     tgEmpty_->setVisible(tgList_->count() == 0);
     refTemp_->setVisible(settings_.tga.refAtTemperature);
@@ -448,6 +425,7 @@ void MainWindow::fillSegments() {
         c->addItems({QStringLiteral("Not stated"), QStringLiteral("Inert"), QStringLiteral("Air")});
         c->setCurrentIndex(g.atmosphere == Atmosphere::Inert ? 1 : g.atmosphere == Atmosphere::Air ? 2 : 0);
         c->setEnabled(!simulating_);
+        c->setProperty("commands", "gas");
         connect(c, &QComboBox::currentIndexChanged, this, [this, k](int i) {
             if (k >= run_.segments.size()) return;
             run_.segments[k].atmosphere = i == 1 ? Atmosphere::Inert : i == 2 ? Atmosphere::Air : Atmosphere::Unknown;
@@ -509,14 +487,9 @@ void MainWindow::refresh() {
     const Assessment &q = analysis_.assessment;
 
     // the results table of the mode
-    const QStringList tgaHead{QStringLiteral("Step"), QStringLiteral("Onset (°C)"), QStringLiteral("DTG peak (°C)"), QStringLiteral("Endset (°C)"),
-                              QStringLiteral("Loss (%)"), QStringLiteral("Residue (%)"), QStringLiteral("Gas"), QStringLiteral("Before you use it")};
-    const QStringList dscHead{QStringLiteral("Event"), QStringLiteral("Segment"), QStringLiteral("Onset (°C)"), QStringLiteral("Peak (°C)"),
-                              QStringLiteral("Endset (°C)"), QStringLiteral("ΔH (J/g)"), QStringLiteral("Type"), QStringLiteral("Before you use it")};
     const QVector<int> tgaWhat{0, Mark::Temps, Mark::Temps, Mark::Temps, Mark::Loss, Mark::Residue, 0},
         dscWhat{0, 0, Mark::Temps, Mark::Temps, Mark::Temps, Mark::Heat, Mark::Direction};
-    results_->setHorizontalHeaderLabels(dsc ? dscHead : tgaHead);
-    results_->horizontalHeaderItem(7)->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    setHeads(dsc);
     if (blocked) return;
     if (!dsc && analysis_.tga.ok) {
         const TgaResult &r = analysis_.tga;
@@ -527,7 +500,7 @@ void MainWindow::refresh() {
                                  f(s.endset, 1), f(s.lossPct, 2), f(s.residuePct, 2), atmosphereName(s.atmosphere)});
             setMarks(results_, k, q.at(Mark::Step, k), tgaWhat);
         }
-        setRow(results_, r.steps.size(), {QStringLiteral("Residue at %1 °C").arg(run_.temp[run_.segments[r.segment].end - 1], 0, 'f', 0), QString(), QString(),
+        setRow(results_, r.steps.size(), {QStringLiteral("Residue at\n%1 °C").arg(run_.temp[run_.segments[r.segment].end - 1], 0, 'f', 0), QString(), QString(),
                                           QString(), QString(), f(r.residuePct, 2), QString()});
         setMarks(results_, r.steps.size(), q.at(Mark::RampResidue, 0), tgaWhat);
         const QString none = QStringLiteral("–");
@@ -544,7 +517,7 @@ void MainWindow::refresh() {
         for (int k = 0; k < analysis_.peaks.size(); ++k) {
             const DscPeak &p = analysis_.peaks[k];
             if (!p.ok) continue;
-            setRow(results_, row, {QStringLiteral("Peak %1").arg(k + 1), segmentTypeName(run_.segments[p.window.segment].type), f(p.onset, 1), f(p.peakT, 1),
+            setRow(results_, row, {QStringLiteral("Peak %1").arg(k + 1), QStringLiteral("%1, ").arg(p.window.segment + 1) + segmentTypeName(run_.segments[p.window.segment].type), f(p.onset, 1), f(p.peakT, 1),
                                      f(p.endset, 1), f(p.enthalpy, 1), p.endothermic ? QStringLiteral("endothermic") : QStringLiteral("exothermic")});
             setMarks(results_, row++, q.at(Mark::Peak, k), dscWhat);
         }
@@ -552,12 +525,12 @@ void MainWindow::refresh() {
             const GlassTransition &g = analysis_.glass[k];
             if (!g.ok) {   // the note says why
                 const QString none = QStringLiteral("–");
-                setRow(results_, row, {QStringLiteral("Glass transition"), QStringLiteral("%1–%2 °C").arg(f(g.window.from, 0), f(g.window.to, 0)), none, none, none, none, QString()});
+                setRow(results_, row, {QStringLiteral("Glass\ntransition"), QStringLiteral("%1–%2 °C").arg(f(g.window.from, 0), f(g.window.to, 0)), none, none, none, none, QString()});
                 setMarks(results_, row++, q.at(Mark::Glass, k), dscWhat);
                 continue;
             }
-            setRow(results_, row, {QStringLiteral("Glass transition"), segmentTypeName(run_.segments[g.window.segment].type), f(g.onset, 1), f(g.midpoint, 1),
-                                     f(g.endset, 1), QStringLiteral("ΔCp %1 J/(g·K)").arg(f(g.deltaCp, 3)), QStringLiteral("midpoint")});
+            setRow(results_, row, {QStringLiteral("Glass\ntransition"), QStringLiteral("%1, ").arg(g.window.segment + 1) + segmentTypeName(run_.segments[g.window.segment].type), f(g.onset, 1), f(g.midpoint, 1),
+                                     f(g.endset, 1), QStringLiteral("ΔCp %1 J/(g·K)").arg(f(g.deltaCp, 3)), QStringLiteral("step in Cp")});
             setMarks(results_, row++, q.at(Mark::Glass, k), dscWhat);
         }
         results_->setRowCount(row);
@@ -620,6 +593,7 @@ void MainWindow::showDetails() {
         detailsText_->setFrameShape(QFrame::NoFrame);
         l->addWidget(detailsText_);
         auto *bb = new QDialogButtonBox(QDialogButtonBox::Close, details_);
+        detailsText_->setProperty("commands", "details"), bb->button(QDialogButtonBox::Close)->setProperty("commands", "close");
         connect(bb, &QDialogButtonBox::rejected, details_, &QDialog::hide);
         l->addWidget(bb);
     }
@@ -661,7 +635,7 @@ void MainWindow::showDetails() {
 
 void MainWindow::plotTga() {
     const Theme &t = Theme::current();
-    plot_->setLabels(QStringLiteral("Temperature (°C)"), QStringLiteral("Mass (%)"));
+    plot_->setLabels(QStringLiteral("Temperature (°C)"), QStringLiteral("Mass (% of %1)").arg(simulating_ ? QStringLiteral("initial mass") : massBasis()));
     if (!run_.hasMass()) {
         plot_->clear();
         plot_->setPlaceholder(QStringLiteral("This run has no mass column: see DSC peaks."));
@@ -684,8 +658,8 @@ void MainWindow::plotTga() {
         ss << d;
         if (!blocks(analysis_.findings)) {
             Plot::Series pk, on;
-            pk.markers = true, pk.color = t.second, pk.rightAxis = true, pk.size = 5, pk.label = QStringLiteral("Steps");
-            on.markers = true, on.ring = true, on.color = t.text, on.size = 5, on.label = QStringLiteral("Onset / endset");
+            pk.markers = true, pk.color = t.second, pk.rightAxis = true, pk.size = 5, pk.label = QStringLiteral("DTG peak");
+            on.markers = true, on.ring = true, on.color = t.text, on.size = 5, on.label = QStringLiteral("Extrapolated onset, endset");
             for (int k = 0; k < r.steps.size(); ++k) {
                 const Step &s = r.steps[k];
                 pk.pts << QPointF(s.peakT, s.dtgPeak);
@@ -698,7 +672,7 @@ void MainWindow::plotTga() {
             }
             ss << pk << on;
         }
-        plot_->setRightLabel(QStringLiteral("DTG (%/°C)"));
+        plot_->setRightLabel(QStringLiteral("DTG, dm/dT (%/°C)"));
     } else {
         plot_->setRightLabel(QString());
     }
@@ -716,7 +690,7 @@ void MainWindow::plotDsc() {
     const QVector<double> y = heatFlowPerGram(run_, &perGram);
     const bool exoUp = settings_.dsc.exoUp;
     plot_->setLabels(QStringLiteral("Temperature (°C)"),
-                     QStringLiteral("Heat flow (%1), exo %2").arg(perGram ? QStringLiteral("W/g") : run_.heatFlowArbitrary ? QStringLiteral("a.u.") : QStringLiteral("mW"),
+                     QStringLiteral("Heat flow (%1), exo %2").arg(perGram ? QStringLiteral("W per g of sample") : run_.heatFlowArbitrary ? QStringLiteral("a.u.") : QStringLiteral("mW"),
                                                                   exoUp ? QStringLiteral("up") : QStringLiteral("down")));
     plot_->setRightLabel(QString());
     QVector<Plot::Series> ss;
@@ -726,13 +700,13 @@ void MainWindow::plotDsc() {
         Plot::Series s;
         s.line = true, s.markers = false;
         s.color = g.type == SegmentType::Heating ? t.accent : t.second;
-        s.label = QStringLiteral("%1 %2").arg(segmentTypeName(g.type)).arg(k + 1);
+        s.label = QStringLiteral("%1, %2").arg(k + 1).arg(segmentTypeName(g.type));
         for (int i = g.begin; i < g.end; ++i) s.pts << QPointF(run_.temp[i], y[i]);
         ss << s;
     }
     if (analysed_ && !simulating_ && !blocks(analysis_.findings)) {
         Plot::Series pk;
-        pk.markers = true, pk.color = t.text, pk.size = 5, pk.label = QStringLiteral("Peaks");
+        pk.markers = true, pk.color = t.text, pk.size = 5, pk.label = QStringLiteral("Peak");
         for (int k = 0; k < analysis_.peaks.size(); ++k) {
             const DscPeak &p = analysis_.peaks[k];
             if (!p.ok) continue;
@@ -779,7 +753,7 @@ void MainWindow::updateEnabled() {
     if (auto *it = modes_->item(0)) it->setFlags(!has || run_.hasMass() ? it->flags() | Qt::ItemIsEnabled : it->flags() & ~Qt::ItemIsEnabled);
     if (auto *it = modes_->item(1)) it->setFlags(!has || run_.hasHeatFlow() ? it->flags() | Qt::ItemIsEnabled : it->flags() & ~Qt::ItemIsEnabled);
     if (simulating_)
-        status_->setText(QStringLiteral("Simulating %1: %2 °C, %3 % of the run").arg(run_.name).arg(run_.temp.isEmpty() ? 0 : run_.temp.last(), 0, 'f', 0)
+        status_->setText(QStringLiteral("Simulating %1: %2 °C, %3 % of the run played").arg(run_.name).arg(run_.temp.isEmpty() ? 0 : run_.temp.last(), 0, 'f', 0)
                              .arg(full_.size() ? 100 * played_ / full_.size() : 0));
     else if (!has)
         status_->setText(QStringLiteral("No run open"));
@@ -832,6 +806,7 @@ void MainWindow::stopSimulation() {
     simulating_ = false;
     fillSegments();
     analyse();
+    emit simulated();
 }
 
 void MainWindow::clearAll() {
@@ -847,17 +822,82 @@ void MainWindow::clearAll() {
     refresh();
 }
 
-void MainWindow::openFile(const QString &path) {
+bool MainWindow::openRun(const QString &path, QString *why) {
     Run r;
     Settings s;
-    QString err;
-    const bool ok = isRunFile(path) ? readRunFile(path, &r, &s, &err) : readText(path, &r, &err);
-    if (!ok) {
-        QMessageBox::warning(this, QStringLiteral("Open"), err);
-        return;
-    }
+    if (!(isRunFile(path) ? readRunFile(path, &r, &s, why) : readText(path, &r, why))) return false;
     QSettings().setValue("dir", QFileInfo(path).absolutePath());
     setRun(r, s, !isRunFile(path));
+    return true;
+}
+
+bool MainWindow::saveRunTo(const QString &path, QString *why) {
+    fromWidgets();
+    return writeRunFile(path, run_, settings_, analysis_, why);
+}
+
+bool MainWindow::saveReportTo(const QString &path, QString *why) {
+    fromWidgets();
+    QSaveFile fl(path);
+    if (fl.open(QIODevice::WriteOnly) && fl.write(reportText(run_, settings_, analysis_).toUtf8()) >= 0 && fl.commit()) return true;
+    *why = fl.errorString();
+    return false;
+}
+
+bool MainWindow::addGlass(int seg, double a, double b, QString *why) {
+    const double from = std::min(a, b), to = std::max(a, b);
+    if (seg < 0 || seg >= run_.segments.size() || run_.segments[seg].type == SegmentType::Isothermal) {
+        *why = QStringLiteral("No heating or cooling segment chosen.");
+        return false;
+    }
+    const Segment &g = run_.segments[seg];
+    if (from >= std::max(g.tStart, g.tEnd) || to <= std::min(g.tStart, g.tEnd)) {
+        *why = QStringLiteral("%1 to %2 °C is outside segment %3 (%4 to %5 °C).")
+                   .arg(from, 0, 'f', 0).arg(to, 0, 'f', 0).arg(seg + 1).arg(g.tStart, 0, 'f', 0).arg(g.tEnd, 0, 'f', 0);
+        return false;
+    }
+    settings_.glassWindows << Window{seg, from, to};
+    toWidgets();
+    analyse();
+    return true;
+}
+
+void MainWindow::removeGlass(int r) {
+    if (r < 0 || r >= settings_.glassWindows.size()) return;
+    settings_.glassWindows.removeAt(r);
+    toWidgets();
+    analyse();
+}
+
+void MainWindow::tell(const QString &title, const QString &text) { QMessageBox::warning(this, title, text); }
+
+QString MainWindow::massBasis() const {
+    return settings_.tga.refAtTemperature ? QStringLiteral("mass at %1 °C").arg(settings_.tga.refTemp, 0, 'f', 0) : QStringLiteral("initial mass");
+}
+
+QStringList MainWindow::tableHeads(bool dsc) const {
+    const QString of = QStringLiteral("\n(% of\n%1)").arg(massBasis()), onset = QStringLiteral("Extrapolated\nonset\n(°C)"), endset = QStringLiteral("Extrapolated\nendset\n(°C)"), note = QStringLiteral("Before\nyou use it");
+    if (dsc)
+        return {QStringLiteral("Event"), QStringLiteral("Segment"), onset, QStringLiteral("Peak or\nmidpoint\n(°C)"), endset, QStringLiteral("ΔH\n(J per g\nof sample)"), QStringLiteral("Heat\neffect"), note};
+    return {QStringLiteral("Step"), onset, QStringLiteral("DTG\npeak\n(°C)"), endset, QStringLiteral("Mass loss") + of, QStringLiteral("Residue") + of, QStringLiteral("Gas"), note};
+}
+
+QStringList MainWindow::tableMeaning(bool dsc) const {
+    if (dsc)
+        return {QStringLiteral("Peak or glass transition"), QStringLiteral("Number and kind of the segment, as listed at the right"), QStringLiteral("Tangent at the leading flank, crossed with the baseline"),
+                QStringLiteral("Peak: largest distance from the baseline. Glass transition: midpoint"), QStringLiteral("Tangent at the trailing flank, crossed with the baseline"),
+                QStringLiteral("Peak area above the baseline, per gram of the sample mass. Glass transition: ΔCp"), QStringLiteral("Endothermic: heat taken up. Exothermic: heat released"),
+                QStringLiteral("What makes a number of this row uncertain")};
+    return {QStringLiteral("Mass-loss step, from low to high temperature"), QStringLiteral("Tangent at the steepest point, crossed with the mass before the step"), QStringLiteral("Temperature of the fastest mass loss"),
+            QStringLiteral("Tangent at the steepest point, crossed with the mass after the step"), QStringLiteral("Mass lost in this step, in % of the %1").arg(massBasis()),
+            QStringLiteral("Mass left after this step, in % of the %1").arg(massBasis()), QStringLiteral("Atmosphere of the segment, as set at the right"), QStringLiteral("What makes a number of this row uncertain")};
+}
+
+void MainWindow::setHeads(bool dsc) {
+    results_->setHorizontalHeaderLabels(tableHeads(dsc));
+    const QStringList m = tableMeaning(dsc);
+    for (int j = 0; j < m.size(); ++j) results_->horizontalHeaderItem(j)->setToolTip(m[j]);
+    results_->horizontalHeaderItem(7)->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 }
 
 void MainWindow::showExample(int which) {
@@ -871,8 +911,8 @@ void MainWindow::saveRun() {
     const QString p = QFileDialog::getSaveFileName(this, QStringLiteral("Save run"), QSettings().value("dir").toString() + "/" + base + ".thermal.json",
                                                    QStringLiteral("LibreThermal run (*.json)"));
     if (p.isEmpty()) return;
-    QString err;
-    if (!writeRunFile(p, run_, settings_, analysis_, &err)) QMessageBox::warning(this, QStringLiteral("Save run"), err);
+    QString why;
+    if (!saveRunTo(p, &why)) tell(QStringLiteral("Save run"), why);
 }
 
 void MainWindow::saveReport() {
@@ -880,13 +920,13 @@ void MainWindow::saveReport() {
     const QString p = QFileDialog::getSaveFileName(this, QStringLiteral("Save report"), QSettings().value("dir").toString() + "/" + run_.name + ".txt",
                                                    QStringLiteral("Text (*.txt)"));
     if (p.isEmpty()) return;
-    QSaveFile fl(p);
-    if (!fl.open(QIODevice::WriteOnly) || fl.write(reportText(run_, settings_, analysis_).toUtf8()) < 0 || !fl.commit())
-        QMessageBox::warning(this, QStringLiteral("Save report"), fl.errorString());
+    QString why;
+    if (!saveReportTo(p, &why)) tell(QStringLiteral("Save report"), why);
 }
 
 void MainWindow::help(bool methods) {
-    QDialog d(this);
+    auto &d = *new QDialog(this);
+    d.setAttribute(Qt::WA_DeleteOnClose);
     d.setWindowTitle(methods ? QStringLiteral("Methods and references") : QStringLiteral("Instructions"));
     d.resize(760, 620);
     auto *l = new QVBoxLayout(&d);
@@ -898,18 +938,25 @@ void MainWindow::help(bool methods) {
     auto *bb = new QDialogButtonBox(QDialogButtonBox::Close, &d);
     connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
     l->addWidget(bb);
-    d.exec();
+    t->setObjectName(QStringLiteral("helpText"));
+    t->setProperty("commands", "help"), bb->button(QDialogButtonBox::Close)->setProperty("commands", "close");
+    d.open();
 }
 
 void MainWindow::about() {
-    QMessageBox::about(this, QStringLiteral("About LibreThermal"),
+    auto *box = new QMessageBox(QMessageBox::NoIcon, QStringLiteral("About LibreThermal"),
                        QStringLiteral("<h3>LibreThermal %1</h3><p>Thermogravimetry (TGA, DTG) and differential scanning calorimetry (DSC): "
                                       "analysis only, no instrument control.</p>"
                                       "<p>Reads text exports, TA Instruments Q series files, TRIOS files (.tri and .xls) of a TGA and its own run files; reports mass-loss steps, DSC peaks, enthalpies and glass "
                                       "transitions, and says which of them can be reported and what to do about the others.</p>"
                                       "<p>Tested with: synthetic and simulated runs, and two files of a TA Instruments SDT Q600 and one of a TGA5500.</p>"
                                       "<p>C. André Ohlin, Umeå University</p><p>MIT licence · github.com/ohlincha/librethermal</p>")
-                           .arg(QStringLiteral(LIBRETHERMAL_VERSION)));
+                           .arg(QStringLiteral(LIBRETHERMAL_VERSION)), QMessageBox::Ok, this);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setIconPixmap(windowIcon().pixmap(64, 64));
+    box->setProperty("title", QStringLiteral("About LibreThermal"));
+    box->button(QMessageBox::Ok)->setProperty("commands", "close");
+    box->open();
 }
 
 void MainWindow::resizeEvent(QResizeEvent *e) {

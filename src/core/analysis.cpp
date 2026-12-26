@@ -55,14 +55,14 @@ QString reportText(const Run &run, const Settings &s, const Analysis &a) {
     const bool blocked = blocks(a.findings);
     if (run.hasMass() && a.tga.ok) {
         const TgaResult &r = a.tga;
-        t << "\nTGA (segment " << r.segment + 1 << "), mass in % of " << num(r.refMass, 4) << (run.massPercent ? " %" : " mg")
+        t << "\nTGA (segment " << r.segment + 1 << "), all mass losses and residues in % of " << num(r.refMass, 4) << (run.massPercent ? " %" : " mg")
           << " at " << num(r.refT, 1) << " °C\n";
-        t << "DTG: " << r.smoothing() << "; noise " << QString::number(r.dtgNoise, 'g', 2) << " %/°C\n";
+        t << "DTG: " << r.smoothing() << "; DTG noise " << QString::number(r.dtgNoise, 'g', 2) << " %/°C\n";
         if (!blocked) {
             for (int k = 0; k < r.steps.size(); ++k) {
                 const Step &st = r.steps[k];
-                t << "Step " << k + 1 << ": onset " << num(st.onset, 1) << " °C, DTG peak " << num(st.peakT, 1) << " °C, endset "
-                  << num(st.endset, 1) << " °C, mass loss " << num(st.lossPct, 2) << " %, residue " << num(st.residuePct, 2)
+                t << "Step " << k + 1 << ": extrapolated onset " << num(st.onset, 1) << " °C, DTG peak " << num(st.peakT, 1) << " °C, extrapolated endset "
+                  << num(st.endset, 1) << " °C, mass loss " << num(st.lossPct, 2) << " %, residue after it " << num(st.residuePct, 2)
                   << " % (" << atmosphereName(st.atmosphere) << ")\n";
                 marks(Mark::Step, k);
             }
@@ -70,26 +70,26 @@ QString reportText(const Run &run, const Settings &s, const Analysis &a) {
             marks(Mark::RampResidue, 0);
             for (int k = 0; k < r.holds.size(); ++k) {
                 const HoldLoss &h = r.holds[k];
-                t << "Hold at " << num(h.temp, 0) << " °C: onset –, DTG peak –, endset –, mass loss " << num(h.lossPct, 2) << " %, residue "
+                t << "Hold at " << num(h.temp, 0) << " °C: mass loss " << num(h.lossPct, 2) << " %, residue after it "
                   << num(h.residuePct, 2) << " % (" << atmosphereName(h.atmosphere) << ")\n";
                 marks(Mark::Hold, k);
             }
         }
     }
     if (run.hasHeatFlow() && !blocked) {
-        t << "\nDSC (exo " << (s.dsc.exoUp ? "up" : "down") << ", " << baselineName(s.dsc.baseline) << " baseline)\n";
+        t << "\nDSC (exo " << (s.dsc.exoUp ? "up" : "down") << ", " << baselineName(s.dsc.baseline) << " baseline; ΔH and ΔCp per gram of sample)\n";
         for (int k = 0; k < a.peaks.size(); ++k) {
             const DscPeak &p = a.peaks[k];
             if (!p.ok) continue;
             t << "Peak, segment " << p.window.segment + 1 << " (" << segmentTypeName(run.segments[p.window.segment].type) << "): "
-              << (p.endothermic ? "endothermic" : "exothermic") << ", onset " << num(p.onset, 1) << " °C, peak " << num(p.peakT, 1)
-              << " °C, endset " << num(p.endset, 1) << " °C, ΔH " << num(p.enthalpy, 1) << " J/g\n";
+              << (p.endothermic ? "endothermic" : "exothermic") << ", extrapolated onset " << num(p.onset, 1) << " °C, peak " << num(p.peakT, 1)
+              << " °C, extrapolated endset " << num(p.endset, 1) << " °C, ΔH " << num(p.enthalpy, 1) << " J/g\n";
             marks(Mark::Peak, k);
         }
         for (int k = 0; k < a.glass.size(); ++k) {
             const GlassTransition &g = a.glass[k];
             if (!g.ok) t << "Glass transition, window " << num(g.window.from, 1) << " to " << num(g.window.to, 1) << " °C:\n";
-            else t << "Glass transition: onset " << num(g.onset, 1) << " °C, midpoint " << num(g.midpoint, 1) << " °C, endset "
+            else t << "Glass transition: extrapolated onset " << num(g.onset, 1) << " °C, midpoint " << num(g.midpoint, 1) << " °C, extrapolated endset "
               << num(g.endset, 1) << " °C, ΔCp " << num(g.deltaCp, 3) << " J/(g K)\n";
             marks(Mark::Glass, k);
         }

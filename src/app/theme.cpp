@@ -175,6 +175,8 @@ void Theme::addAppearanceMenu(QMenuBar *bar, QWidget *window) {
         a->setChecked(cur == QLatin1String(id));
         group->addAction(a);
         const QString name = QString::fromLatin1(id);
+        a->setProperty("commands", "theme");
+        a->setProperty("theme", name);
         QObject::connect(a, &QAction::triggered, window, [window, name] {
             QSettings().setValue(QStringLiteral("gui/theme"), name);
             Theme::apply(qobject_cast<QApplication *>(QCoreApplication::instance()), name);
@@ -185,6 +187,7 @@ void Theme::addAppearanceMenu(QMenuBar *bar, QWidget *window) {
     // every plot: a marker at each measured point (on top of the line)
     QAction *pts = settings->addAction(QStringLiteral("Show measured &points"));
     pts->setCheckable(true);
+    pts->setProperty("commands", "points");
     pts->setChecked(Plot::showPoints());
     QObject::connect(pts, &QAction::toggled, window, [](bool on) { Plot::setShowPoints(on); });
 }

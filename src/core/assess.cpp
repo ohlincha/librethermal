@@ -197,7 +197,7 @@ struct Builder {
                 h.names << name, h.most = std::max(h.most, shift), h.effect = std::max(h.effect, share(shift, value));
                 const QString number = what == Mark::Loss ? QStringLiteral("Loss") : QStringLiteral("Residue");
                 mark(row, k, what, Level::Check, share(shift, value), "blank",
-                     shift > std::abs(value) ? number + QStringLiteral(" below its uncertainty (%1 %)").arg(f(shift, 1)) : number + QStringLiteral(" ± %1 % without a blank").arg(f(shift, 1)));
+                     shift > std::abs(value) ? number + QStringLiteral(" below its uncertainty (%1 % of %2)").arg(f(shift, 1), ref) : number + QStringLiteral(" ± %1 % of %2 without a blank").arg(f(shift, 1), ref));
             };
             for (int k = 0; k < count; ++k) test(Mark::Step, k, Mark::Loss, QStringLiteral("the loss of step %1").arg(k + 1), r.steps[k].lossPct, r.steps[k].fromT, r.steps[k].toT);
             for (int k = 0; k < count; ++k) test(Mark::Step, k, Mark::Residue, QStringLiteral("the residue after step %1").arg(k + 1), r.steps[k].residuePct, r.refT, r.steps[k].toT);
@@ -291,12 +291,12 @@ struct Builder {
         }
 
         // the answers
-        loss.text = count == 0 ? QStringLiteral("No mass-loss step above %1 %.").arg(QString::number(st.minStepPct, 'g', 2))
+        loss.text = count == 0 ? QStringLiteral("No mass-loss step above %1 % of %2.").arg(QString::number(st.minStepPct, 'g', 2), ref)
                                : QStringLiteral("%1 mass loss%2 and the residue, in % of %3.").arg(count).arg(count > 1 ? QStringLiteral("es") : QString(), ref);
         fill(&loss, lossWhy);
         a.answers << loss;
         if (count > 0) {
-            temps.text = QStringLiteral("Onset, peak and endset of %1 step%2").arg(count).arg(count > 1 ? QStringLiteral("s") : QString())
+            temps.text = QStringLiteral("Extrapolated onset, DTG peak and extrapolated endset of %1 step%2").arg(count).arg(count > 1 ? QStringLiteral("s") : QString())
                          + (std::isfinite(g.rate) && run.hasTime() ? QStringLiteral(" at %1 K/min.").arg(f(g.rate, 1)) : QStringLiteral("; the heating rate is not known."));
             fill(&temps, tempWhy);
             const bool none = std::all_of(r.steps.begin(), r.steps.end(), [&, k = 0](const Step &) mutable {
@@ -306,10 +306,10 @@ struct Builder {
             if (none) temps.level = Level::No;
             a.answers << temps;
         }
-        QStringList did{QStringLiteral("noise"), QStringLiteral("overlap"), QStringLiteral("drift")}, not_, open;
+        QStringList did{QStringLiteral("DTG noise"), QStringLiteral("overlap of steps"), QStringLiteral("drift before the first step")}, not_, open;
         (run.hasTime() ? did : not_) << QStringLiteral("heating rate");
         if (blankOpen) (blankKnown ? did : not_) << QStringLiteral("effect of a blank");
-        if (run.blankCorrected == Stated::Unknown) open << QStringLiteral("blank");
+        if (run.blankCorrected == Stated::Unknown) open << QStringLiteral("blank subtraction");
         if (find(fs, "atmosphere")) open << QStringLiteral("gas");
         a.checkedTga = said(did, not_, open);
 
@@ -382,7 +382,7 @@ struct Builder {
             QVector<Cause> why;
             if (swapped)
                 why << Cause{1, QStringLiteral("The file says exo %1, but exo %2 is set: all signs are swapped.").arg(st.exoUp ? QStringLiteral("down") : QStringLiteral("up"), exo),
-                             QStringLiteral("Set Sign to exo %1.").arg(st.exoUp ? QStringLiteral("down") : QStringLiteral("up"))};
+                             QStringLiteral("Set the exothermic direction to exo %1.").arg(st.exoUp ? QStringLiteral("down") : QStringLiteral("up"))};
             const double weighing = kWeighingMg / run.sampleMass;
             const bool light = weighing > kWeighingMatters - 1e-9;   // false when the mass is not known (heat flow in W/g)
             if (light)
@@ -402,10 +402,10 @@ struct Builder {
             fill(&heat, why);
             for (int k = 0; k < count; ++k) {
                 if (swapped) mark(Mark::Peak, k, Mark::Heat | Mark::Direction, Level::Check, 1, "sign", QStringLiteral("Sign of ΔH and type may be wrong"));
-                if (light) mark(Mark::Peak, k, Mark::Heat, Level::Check, weighing, "mass", QStringLiteral("ΔH ± %1 % from weighing").arg(f(100 * weighing, 0)));
+                if (light) mark(Mark::Peak, k, Mark::Heat, Level::Check, weighing, "mass", QStringLiteral("ΔH ± %1 % of its value from weighing").arg(f(100 * weighing, 0)));
             }
             for (int k = 0; k < glass.size(); ++k)
-                if (light && glass[k].ok) mark(Mark::Glass, k, Mark::Heat, Level::Check, weighing, "mass", QStringLiteral("ΔCp ± %1 % from weighing").arg(f(100 * weighing, 0)));
+                if (light && glass[k].ok) mark(Mark::Glass, k, Mark::Heat, Level::Check, weighing, "mass", QStringLiteral("ΔCp ± %1 % of its value from weighing").arg(f(100 * weighing, 0)));
         }
 
         QVector<Cause> why;
@@ -421,14 +421,14 @@ struct Builder {
         for (int k = 0; k < count; ++k) rate(Mark::Peak, k, QStringLiteral("peak %1").arg(k + 1), peaks[k].window.segment, peaks[k].onset, peaks[k].endset);
         for (int k = 0; k < glass.size(); ++k)
             if (glass[k].ok) rate(Mark::Glass, k, glass.size() > 1 ? QStringLiteral("glass transition %1").arg(k + 1) : QStringLiteral("the glass transition"), glass[k].window.segment, glass[k].onset, glass[k].endset);
-        temps.text = run.hasTime() ? QStringLiteral("Onset and endset of %1 event%2, with the peak or midpoint.").arg(events).arg(events > 1 ? QStringLiteral("s") : QString())
+        temps.text = run.hasTime() ? QStringLiteral("Extrapolated onset and endset of %1 event%2, with the peak or midpoint.").arg(events).arg(events > 1 ? QStringLiteral("s") : QString())
                                    : QStringLiteral("Found, but the heating rate is not known.");
         fill(&temps, why);
         a.answers << heat << temps;
-        QStringList did{QStringLiteral("sign"), QStringLiteral("unit"), QStringLiteral("weighing error")}, not_, open;
+        QStringList did{QStringLiteral("exothermic direction"), QStringLiteral("heat-flow unit"), QStringLiteral("weighing error")}, not_, open;
         if (!(run.sampleMass > 0)) not_ << did.takeLast();
         (run.hasTime() ? did : not_) << QStringLiteral("heating rate");
-        if (run.exoUp == Stated::Unknown) open << QStringLiteral("sign"), did.removeFirst();
+        if (run.exoUp == Stated::Unknown) open << QStringLiteral("exothermic direction"), did.removeFirst();
         a.checkedDsc = said(did, not_, open);
         part(QStringLiteral("Heating rate at each peak"), QStringLiteral("Temperatures shift with the rate. Marked when it differs from the mean of the segment by more than %1 %.").arg(100 * kRateTolerance),
              {c("Event"), c("Segment"), n("Mean (K/min)"), n("At the event (K/min)")}, rows);

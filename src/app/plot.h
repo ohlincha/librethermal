@@ -38,6 +38,7 @@ signals:
 public:
     void resetView();
     bool zoomed() const { return m_view.has_value(); }
+    void showX(double x0, double x1);   // these x values, the height follows the data in view
     void zoomTo(double x0, double x1, double y0, double y1);   // axis units as drawn (remote control)
     void setLabels(const QString &x, const QString &y);
     void setLog(bool x, bool y);
@@ -91,7 +92,7 @@ private:
     double bottomFor(double top) const;
     QRectF dataRect() const;
     int bandCount() const;
-    static constexpr int kBandPx = 26;
+    static constexpr int kBandPx = 36;
     double m_belowShare = 0;   // share of the whole view under zero (a band for reference sticks)
     bool m_moved = false;      // the left button moved past the drag threshold   // baseline kept: bottom at the whole view's, top over the data in the x range
     bool m_freeZoom = false;   // false (spectra): the baseline stays, zoom picks the x range; Ctrl gives free zoom

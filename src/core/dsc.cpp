@@ -2,6 +2,8 @@
 #include "core/numeric.h"
 #include "core/tga.h"
 
+#include <utility>
+
 namespace thermal {
 
 QString baselineName(BaselineKind b) {
@@ -109,6 +111,14 @@ DscPeak analysePeak(const Run &run, const Window &w, const DscSettings &s) {
         Line pre = fitLine(T, e, std::max(g.begin, i0 - k5), i0 + 1), post = fitLine(T, e, i1, std::min(g.end, i1 + k5 + 1));
         if (!pre.valid() || i0 - g.begin < 3) pre = Line{e0, 0};
         if (!post.valid() || g.end - 1 - i1 < 3) post = Line{e1, 0};
+        // A tangent on the flank of a neighbouring peak, carried on across the window, would pull the baseline far away. It counts
+        // only when it runs like a baseline: over the window it stays within 5 % of the peak's height of a level line or of the
+        // straight line between the window's ends. Else the level at that end is used
+        double high = 0;
+        for (int k = 0; k < m; ++k) high = std::max(high, std::abs(e[i0 + k] - B[k]));
+        const double wide = std::abs(T[i1] - T[i0]), chord = (e1 - e0) / (T[i1] - T[i0]);
+        for (auto end : {std::make_pair(&pre, e0), std::make_pair(&post, e1)})
+            if (std::min(std::abs(end.first->b), std::abs(end.first->b - chord)) * wide > 0.05 * high) *end.first = Line{end.second, 0}, p.tangentLeftOut = true;
         for (int it = 0; it < 8; ++it) {
             QVector<double> cum(m, 0.0);
             for (int k = 1; k < m; ++k) {

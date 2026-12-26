@@ -29,6 +29,12 @@ void Plot::setRightLabel(const QString &label) {
     update();
 }
 
+void Plot::showX(double x0, double x1) {
+    m_view.reset(), anchorView();
+    if (m_view) m_view->primary.setLeft(tx(x0)), m_view->primary.setRight(tx(x1)), fitHeight(*m_view);
+    update();
+}
+
 void Plot::resetView() {
     m_view.reset();
     update();

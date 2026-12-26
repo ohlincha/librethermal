@@ -17,3 +17,11 @@ Columns are found by their names and units: time (s, min), temperature (°C, K),
 <li><b>Mouse wheel</b>: zoom around the pointer. <b>Right-drag</b>: a box to zoom into. <b>Left-drag</b>: move sideways.</li>
 <li><b>Double-click</b> or <b>Auto scale</b>: the whole run again.</li>
 </ul>
+<h3>Numbers</h3>
+<ul>
+<li>Mass, mass losses and residues are in % of the initial mass, or of the mass at the temperature set at the left. The residue of a step is the mass left after it.</li>
+<li>Onset and endset are extrapolated: tangents crossed with the curve before and after the step or with the baseline of the peak. DTG is dm/dT: negative while mass is lost.</li>
+<li>ΔH and ΔCp are per gram of the sample mass entered at the right. The axis of the heat flow says which way is exothermic.</li>
+</ul>
+<h3>Command line</h3>
+<p><b>librethermal-cli --remote COMMAND</b> drives the open window; <b>--remote help</b> lists the commands.</p>
