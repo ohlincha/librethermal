@@ -4,7 +4,7 @@
 instrument. It reads exported runs and reports mass-loss steps, DSC peaks, enthalpies and glass transitions, and
 says which numbers can be reported and what to do about the others.
 
-**Latest release: [0.1.5](https://github.com/ohlincha/librethermal/releases/latest)** (26 December 2026). [All versions](CHANGELOG.md)
+**Latest release: [0.1.6](https://github.com/ohlincha/librethermal/releases/latest)** (26 December 2026). [All versions](CHANGELOG.md)
 
 Opens files of TA Instruments (Q series `.001`, TRIOS `.tri` and `.xls`). Tried on files of the SDT Q600 and the TGA 5500; other instruments
 and TRIOS versions may be refused with a reason.

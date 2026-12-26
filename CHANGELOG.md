@@ -1,5 +1,16 @@
 # Changes
 
+## 0.1.6 (26 December 2026)
+
+DSC only; TGA results are unchanged. Enthalpies with the linear baseline (the default) are unchanged.
+
+- **Corrected: enthalpies with the sigmoidal baseline on a sloping heat flow.** Good lines beside the peak could be refused and replaced by level ones; ΔH was then up to about 25 % wrong. A line is now judged by whether it meets the signal, is straight, and fits the line on the other side.
+- **Corrected: two or more overlapping peaks in one window.** Onset and endset were those of the steepest flank, often of the second peak. The onset is now that of the first peak, the endset that of the last, and the row says so.
+- **Corrected: ΔCp of a glass transition on cooling had the wrong sign.** It is now positive when Cp is higher above the transition, on heating and on cooling.
+- Onsets of narrow peaks (up to 0.2 °C too low) and of samples whose temperature stalls while they melt or crystallise (up to 0.6 °C off).
+- Unevenly sampled runs: the 5 K beside a peak are 5 K, whatever the sampling.
+- When the baseline leaves ΔH open by 5 % or more, the peak's row says by how much.
+
 ## 0.1.5 (26 December 2026)
 
 - The simulated runs are standards: calcium oxalate monohydrate (TGA), indium and tin (DSC).
