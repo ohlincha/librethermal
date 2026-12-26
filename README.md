@@ -4,14 +4,14 @@
 instrument. It reads exported runs and reports mass-loss steps, DSC peaks, enthalpies and glass transitions, and
 says which numbers can be reported and what to do about the others.
 
-**Latest release: [0.1.4](https://github.com/ohlincha/librethermal/releases/latest)** (26 December 2026): corrects enthalpies with the sigmoidal baseline when two DSC peaks lie close together; the whole window can be driven from the command line; every number says what it is. [Earlier versions](CHANGELOG.md)
+**Latest release: [0.1.5](https://github.com/ohlincha/librethermal/releases/latest)** (26 December 2026). [All versions](CHANGELOG.md)
 
 Opens files of TA Instruments (Q series `.001`, TRIOS `.tri` and `.xls`). Tried on files of the SDT Q600 and the TGA 5500; other instruments
 and TRIOS versions may be refused with a reason.
 
 ![LibreThermal on its simulated TGA run](docs/screenshot.png)
 
-The screenshot shows the simulator's TGA of an LFP cathode coating in air (illustrative values, not measured data).
+The screenshot shows the simulator's TGA of calcium oxalate monohydrate in air (not measured data).
 
 ## What it reads
 
@@ -41,7 +41,7 @@ The methods and references are in Help ▸ Methods and references.
 ## Use
 
 File ▸ Open a run, or drop it on the window; check the sample mass, blank and atmospheres on the right. **Simulate**
-plays a synthetic TGA (LFP cathode, air or inert) or DSC (PE/PP film) quickly. File ▸ Save run keeps
+plays a synthetic TGA (calcium oxalate monohydrate, air or inert) or DSC (indium and tin) quickly. File ▸ Save run keeps
 everything in one file; File ▸ Save report writes the results as text.
 
 On the command line:

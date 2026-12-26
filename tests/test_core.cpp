@@ -154,6 +154,45 @@ void testReaders() {
     }
 }
 
+// two melting and two crystallisation peaks close together, on a sloping baseline
+Run twoPeaks(unsigned seed = 1) {
+    const double kPi = 3.14159265358979323846;
+    const auto gauss = [&](double T, double c, double s) { return std::exp(-0.5 * (T - c) * (T - c) / (s * s)) / (s * std::sqrt(2 * kPi)); };
+    Run r;
+    r.name = QStringLiteral("Two peaks");
+    r.format = QStringLiteral("simulated");
+    r.sampleMass = 5.0;
+    r.exoUp = Stated::Yes;
+    r.blankCorrected = Stated::Yes;
+    std::mt19937 rng(seed);
+    const Normal noise{0, 0.002}, tNoise{0, 0.01};
+    const double beta = 10.0 / 60, hold = 120, T0 = 25, T1 = 200;
+    const double ramp = (T1 - T0) / beta;
+    const QVector<SimPeak> melt = QVector<SimPeak>{{135, 60}, {165, 40}};
+    const double meltSigma[] = {3.0, 2.5};
+    const SimPeak cryst[] = {{110, 55}, {124, 36}};   // on cooling, exothermic
+    const double crystSigma[] = {2.0, 1.8};
+    for (double t = 0; t <= hold + 2 * ramp + 1e-9; t += 0.5) {
+        double T, b;   // temperature, signed rate (K/s)
+        if (t < hold) T = T0, b = 0;
+        else if (t < hold + ramp) T = T0 + (t - hold) * beta, b = beta;
+        else T = T1 - (t - hold - ramp) * beta, b = -beta;
+        const double cp = 1.8 + 0.004 * (T - 25);   // J/(g K), smooth
+        double endo = cp * b;                        // W/g, endothermic positive
+        if (b > 0)
+            for (int k = 0; k < 2; ++k) endo += melt[k].enthalpy * beta * gauss(T, melt[k].centre, meltSigma[k]);
+        if (b < 0)
+            for (int k = 0; k < 2; ++k) endo -= cryst[k].enthalpy * beta * gauss(T, cryst[k].centre, crystSigma[k]);
+        r.time << t;
+        r.temp << T + tNoise(rng);
+        r.heatFlow << -endo * r.sampleMass + noise(rng);   // mW, exo up
+    }
+    r.notes << QStringLiteral("Simulated run: illustrative values, not measured data.");
+    detectSegments(&r);
+    for (Segment &g : r.segments) g.atmosphere = Atmosphere::Inert;
+    return r;
+}
+
 void testTga() {
     Settings s;
     const Run air = simulateTga(Atmosphere::Air);
@@ -165,13 +204,13 @@ void testTga() {
     for (int k = 0; k < std::min(a.tga.steps.size(), truth.size()); ++k) {
         const Step &st = a.tga.steps[k];
         near(st.peakT, truth[k].centre, 3, "DTG peak temperature");
-        near(st.lossPct, truth[k].lossPct, 0.12, "mass loss");
+        near(st.lossPct, truth[k].lossPct, 0.015 * truth[k].lossPct, "mass loss (1.5 % of it: the logistic steps have long tails)");
         check(st.onset < st.peakT && st.peakT < st.endset, "onset < peak < endset", st.onset, st.endset);
         // a logistic step of width w: tangent onset at centre - 2w
         left -= truth[k].lossPct;
     }
     near(a.tga.residuePct, left, 0.05, "residue");
-    if (a.tga.steps.size() >= 2) near(a.tga.steps[1].onset, 465 - 2 * 10, 3, "PVDF tangent onset");
+    if (a.tga.steps.size() >= 2) near(a.tga.steps[1].onset, 480 - 2 * 8, 3, "tangent onset");
     check(a.tga.window >= 5 && a.tga.window % 2 == 1, "odd SG window");
     check(!blocks(a.findings), "simulated TGA reportable");
     check(!hasFinding(a.findings, Finding::Warning, "blank"), "blank stated in simulation");
@@ -180,12 +219,12 @@ void testTga() {
 
     Settings si;
     const Analysis b = analyse(simulateTga(Atmosphere::Inert), &si);
-    check(b.tga.steps.size() == 2, "two steps in inert gas", b.tga.steps.size());
+    check(b.tga.steps.size() == 3, "three steps in inert gas", b.tga.steps.size());
 
     Settings sr;
-    sr.tga.refAtTemperature = true, sr.tga.refTemp = 200;
+    sr.tga.refAtTemperature = true, sr.tga.refTemp = 300;
     const Analysis c = analyse(air, &sr);
-    if (c.tga.steps.size() == 3) near(c.tga.steps[1].lossPct, 4.0 / 0.985, 0.12, "loss relative to the mass at 200 °C");
+    if (c.tga.steps.size() == 3) near(c.tga.steps[1].lossPct, 19.17 / 0.8767, 0.33, "loss relative to the mass at 300 °C");
 
     // Savitzky–Golay derivative of a parabola is exact, also at the ends
     QVector<double> y;
@@ -249,14 +288,14 @@ void testDsc() {
     near(tg.deltaCp, 0.3, 0.015, "dCp (5 %)");
     check(tg.onset < tg.midpoint && tg.midpoint < tg.endset, "Tg onset < midpoint < endset");
 
-    // the simulated film: two melting peaks on heating, found and integrated
+    // two melting peaks on heating, found and integrated
     Settings ss;
-    const Run sep = simulateDsc();
+    const Run sep = twoPeaks();
     const Analysis a = analyse(sep, &ss);
     QVector<DscPeak> heating;
     for (const DscPeak &pk : a.peaks)
         if (pk.ok && sep.segments[pk.window.segment].type == SegmentType::Heating) heating << pk;
-    const QVector<SimPeak> truth = simulatedDscHeatingPeaks();
+    const QVector<SimPeak> truth = QVector<SimPeak>{{135, 60}, {165, 40}};
     check(heating.size() == truth.size(), "two melting peaks", heating.size());
     for (int k = 0; k < std::min(heating.size(), truth.size()); ++k) {
         near(heating[k].peakT, truth[k].centre, 1, "melting peak temperature");
@@ -264,6 +303,16 @@ void testDsc() {
         check(heating[k].endothermic, "melting is endothermic");
     }
     check(ss.dsc.exoUp, "exo up taken from the file");
+
+    // the program's simulated run: indium and tin
+    Settings st;
+    const Run metals = simulateDsc();
+    QVector<DscPeak> melted;
+    for (const DscPeak &pk : analyse(metals, &st).peaks)
+        if (pk.ok && metals.segments[pk.window.segment].type == SegmentType::Heating) melted << pk;
+    const QVector<SimPeak> standards = simulatedDscHeatingPeaks();
+    check(melted.size() == 2, "indium and tin melt", melted.size());
+    for (int k = 0; k < std::min(melted.size(), standards.size()); ++k) near(melted[k].peakT, standards[k].centre, 1, "melting point of the standard"), near(melted[k].enthalpy, standards[k].enthalpy, 0.05 * standards[k].enthalpy, "its enthalpy (5 %)");
 }
 
 const Answer *answerOf(const Assessment &a, const char *name, bool dsc = false) {
@@ -307,7 +356,7 @@ void testAssessment() {
         const Assessment a = of(simulateTga()).assessment;
         check(says(a, "Mass losses", Level::Ok, "3 mass losses and the residue") && says(a, "Temperatures", Level::Ok, "3 steps at 10.0 K/min"), "good TGA: both answers");
         check(a.marks.isEmpty() && a.checkedTga.startsWith(QLatin1String("Checked: DTG noise")), "good TGA: no mark");
-        const Assessment d = of(simulateDsc()).assessment;
+        const Assessment d = of(twoPeaks()).assessment;
         check(says(d, "Heat", Level::Ok, "ΔH of 4 peaks", "", true) && says(d, "Temperatures", Level::Ok, "4 events", "", true) && d.marks.isEmpty(), "good DSC: both answers");
     }
     {   // the blank is told where it matters only: 10 mg and large numbers, then a residue near zero
@@ -364,7 +413,7 @@ void testAssessment() {
               "rate changed after the step: in Details only");
     }
     {   // DSC: sign, unit, mass
-        Run r = simulateDsc();
+        Run r = twoPeaks();
         Settings s;
         s.dsc.exoUp = false;
         Analysis a = analyse(r, &s, false);
@@ -375,10 +424,10 @@ void testAssessment() {
         r.sampleMass = NAN;
         a = of(r);
         check(says(a.assessment, "Heat", Level::No, "No ΔH per gram: the sample mass is not known.", "Enter the sample mass.", true) && says(a.assessment, "Temperatures", Level::Ok, "events", "", true), "no mass: no heat, temperatures stay");
-        r = simulateDsc();
+        r = twoPeaks();
         r.heatFlowArbitrary = true;
         check(says(of(r).assessment, "Heat", Level::No, "not calibrated", "Export the calibrated", true), "not calibrated");
-        r = simulateDsc();
+        r = twoPeaks();
         r.sampleMass = 0.25;
         check(marks(of(r).assessment, Mark::Peak, 1, "mass", Mark::Heat, "ΔH ± 8 % of its value from weighing"), "very small DSC sample");
     }
@@ -396,7 +445,7 @@ void testAssessment() {
     }
     {   // a glass-transition window without a result fails alone
         Settings s;
-        const Run r = simulateDsc();
+        const Run r = twoPeaks();
         const Analysis before = analyse(r, &s);
         s.glassWindows << Window{before.peaks[0].window.segment, 100, 100.01};
         const Analysis a = analyse(r, &s);
@@ -442,7 +491,7 @@ void testAssessment() {
         check(says(b, "Heat", Level::Check, "all signs are swapped", "Set the exothermic direction to exo down", true) && marks(b, Mark::Glass, 0, "sign", Mark::Heat, "Sign of ΔCp may be wrong"), "sign: ΔCp too");
     }
     {   // no enthalpy, but the type of the peak still depends on the sign that is set
-        Run r = simulateDsc();
+        Run r = twoPeaks();
         r.sampleMass = NAN;
         Settings s;
         s.dsc.exoUp = false;
@@ -541,7 +590,7 @@ void testChecks() {
 void testJson() {
     QTemporaryDir dir;
     for (int kind = 0; kind < 2; ++kind) {
-        const Run r = kind == 0 ? simulateTga() : simulateDsc();
+        const Run r = kind == 0 ? simulateTga() : twoPeaks();
         Settings s;
         s.tga.dtgWindowK = 7;
         s.dsc.baseline = BaselineKind::Sigmoidal;
@@ -642,7 +691,7 @@ void testFixes() {
         check(readTextData(f, "h2", &r, &err) && !r.hasMass() && r.hasHeatFlow(), "humidity alone is no mass");
     }
     {   // the user's sign convention stays on reanalysis; the mismatch is a warning
-        Run r = simulateDsc();   // states exo up
+        Run r = twoPeaks();   // states exo up
         Settings s;
         s.dsc.exoUp = false;
         const Analysis a = analyse(r, &s, false);
@@ -695,7 +744,7 @@ void testFixes() {
     }
     {   // two peaks close together: the tangent beside one lies on the flank of the other (0.1.3: -85 and -54 J/g instead of -55 and -36)
         for (unsigned seed = 1; seed <= 20; ++seed) {
-            const Run r = simulateDsc(seed);
+            const Run r = twoPeaks(seed);
             DscSettings s;
             s.baseline = BaselineKind::Sigmoidal;
             int found = 0;
@@ -737,10 +786,10 @@ void testReview2() {
         }
         check(!hasFinding(a.findings, Finding::Warning, "drift"), "water step not taken as drift");
     }
-    {   // the simulated LFP run in air: three separate steps, no false overlap
+    {   // the simulated run in air: three separate steps, no false overlap
         Settings s;
         const Analysis a = analyse(simulateTga(Atmosphere::Air), &s);
-        check(a.tga.steps.size() == 3 && !hasFinding(a.findings, Finding::Warning, "overlap"), "LFP: three steps, no overlap", a.tga.steps.size());
+        check(a.tga.steps.size() == 3 && !hasFinding(a.findings, Finding::Warning, "overlap"), "three steps, no overlap", a.tga.steps.size());
     }
     {   // Tg where the glass and liquid lines cross inside the window (at 60 °C): the midpoint is the real one
         Run g;

@@ -1,7 +1,7 @@
 // librethermal-cli: the analysis without the window.
 //   librethermal-cli --report FILE...         text exports (.txt/.csv), TA Instruments Q series (.001) and TRIOS (.tri, .xls) files or our run files (.json)
-//   librethermal-cli --report --example       the simulated TGA (LFP cathode in air)
-//   librethermal-cli --report --example-dsc   the simulated DSC (PE/PP film)
+//   librethermal-cli --report --example       the simulated TGA (calcium oxalate in air)
+//   librethermal-cli --report --example-dsc   the simulated DSC (indium and tin)
 //   librethermal-cli --json OUT FILE          the analysed run as our run file
 //   librethermal-cli --remote COMMAND         drives the open window (src/gui/remote.h)
 #include "core/analysis.h"

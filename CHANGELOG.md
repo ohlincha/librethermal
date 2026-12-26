@@ -1,5 +1,9 @@
 # Changes
 
+## 0.1.5 (26 December 2026)
+
+- The simulated runs are standards: calcium oxalate monohydrate (TGA), indium and tin (DSC).
+
 ## 0.1.4 (26 December 2026)
 
 - `librethermal-cli --remote COMMAND` drives the open window: files, pages, every setting, tables, reports, pictures. See AGENTS.md.
@@ -9,7 +13,7 @@
 
 ## 0.1.3 (24 December 2026)
 
-- The simulated DSC run is called PE/PP film; nothing else changed.
+- The simulated DSC run has a new name; nothing else changed.
 
 ## 0.1.2 (23 December 2026)
 

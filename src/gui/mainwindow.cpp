@@ -104,7 +104,7 @@ QDoubleSpinBox *spin(QWidget *p, double lo, double hi, int dec, double step, con
     s->setKeyboardTracking(false);
     return s;
 }
-const char *kSimNames[] = {"LFP cathode, air (TGA)", "LFP cathode, inert (TGA)", "PE/PP film (DSC)"};
+const char *kSimNames[] = {"Calcium oxalate, air (TGA)", "Calcium oxalate, inert (TGA)", "Indium and tin (DSC)"};
 }  // namespace
 
 MainWindow::MainWindow() {
