@@ -1736,7 +1736,7 @@ void testNumbers() {
     for (double other : {130.0, 170.0}) {
         Curve c;
         c.flow = [=](double x) { return 0.2 + beta * (60 * bell(x, 150, 4) + 20 * bell(x, other, 4)); };
-        const DscPeak p = analysePeak(curveRun(c), Window{0, other < 150 ? 105 : 125, other < 150 ? 175 : 195}, endoUp(BaselineKind::Linear));
+        const DscPeak p = analysePeak(curveRun(c), Window{0, other < 150 ? 105.0 : 125.0, other < 150 ? 175.0 : 195.0}, endoUp(BaselineKind::Linear));
         near(p.enthalpy, 80, 0.4, "two peaks in the window: enthalpy of both");
         near(p.peakT, 150, 0.2, "two peaks in the window: peak");
         near(p.onset, std::min(other, 150.0) - 8, 0.4, "two peaks in the window: onset of the first");
@@ -1751,6 +1751,52 @@ void testNumbers() {
             check(!analysePeak(curveRun(c), one, endoUp(BaselineKind::Linear)).overlapping, "one peak is one peak");
         }
 #endif
+    }
+    // sigmoidal baseline: a steep heat flow with a step in Cp under the peak. Both lines beside the window are good, both were refused
+    for (double slope : {0.01, -0.01}) {
+        const double high = beta * 60 * bell(150, 150, 4);
+        Curve c;
+        c.flow = [=](double x) { return 2 + high * slope * x + 0.08 * high * area(x, 150, 4) + beta * 60 * bell(x, 150, 4); };
+        const DscPeak p = analysePeak(curveRun(c), Window{0, 135, 175}, endoUp(BaselineKind::Sigmoidal));
+        near(p.enthalpy, 60, 0.6, "steep baseline with a step: enthalpy (1 %)");
+        near(p.onset, 142, 0.2, "steep baseline with a step: onset");
+        check(!p.tangentLeftOut, "steep baseline with a step: its lines are used");
+        // the window reaches to the start of the segment: no line before the peak, so the slope of the one after it
+        c.from = 135.1;
+        near(analysePeak(curveRun(c), Window{0, 135, 175}, endoUp(BaselineKind::Sigmoidal)).enthalpy, 60, 1.2, "nothing before the window: enthalpy (2 %)");
+    }
+    {   // a small bump just before the window lifts the line fitted there: the baseline left the signal at the window's end
+        Curve c;
+        const double high = beta * 60 * bell(150, 150, 4);
+        c.flow = [=](double x) { return 0.2 + beta * 60 * bell(x, 150, 4) + 0.12 * high * std::exp(-0.5 * (x - 132.5) * (x - 132.5) / 0.64); };
+        near(analysePeak(curveRun(c), Window{0, 135, 175}, endoUp(BaselineKind::Sigmoidal)).enthalpy, 60, 1.2, "bump beside the window: enthalpy (2 %)");
+        // a slope beside the window that happens to be that of the line between its ends
+        const double wide = 30, step = 0.25 * high;
+        c.flow = [=](double x) { return 0.2 + beta * 60 * bell(x, 150, 4) + step * area(x, 150, 4) + (x < 135 ? step / wide * (x - 135) : 0); };
+        const DscPeak p = analysePeak(curveRun(c), Window{0, 135, 165}, endoUp(BaselineKind::Sigmoidal));
+        near(p.enthalpy, 60, 1.2, "slope like the chord beside the window: enthalpy (2 %)");
+#ifndef OLDCORE
+        // a curved baseline: the curve cannot tell the area, and the program says so at the number
+        c.flow = [=](double x) { return 0.2 + beta * 60 * bell(x, 150, 4) + 0.05 * high * (x - 150) * (x - 150) / 400; };
+        Settings s;
+        s.dsc.exoUp = false, s.autoPeaks = false, s.peakWindows = {Window{0, 130, 170}};
+        check(marks(analyse(curveRun(c), &s).assessment, Mark::Peak, 0, "baseline", Mark::Heat, "uncertain by about"), "curved baseline: said at the enthalpy");
+#endif
+    }
+    // the step in Cp is above minus below the transition on heating and on cooling; enthalpy on cooling without a time column
+    for (bool cool : {false, true}) {
+        const double sg = cool ? -1 : 1;
+        Run r;
+        r.heatFlowPerGram = true, r.exoUp = Stated::No;
+        for (double t = 0; t <= 600; t += 0.5) {
+            const double T = 100 + sg * (t - 300) * beta;
+            r.time << t, r.temp << T, r.heatFlow << sg * beta * (1.2 + 0.3 * logistic(T, 100, 1.5));
+        }
+        detectSegments(&r);
+        near(analyseGlass(r, Window{0, 70, 130}, endoUp(BaselineKind::Linear)).deltaCp, 0.3, 0.015, cool ? "dCp on cooling" : "dCp on heating");
+        for (int i = 0; i < r.size(); ++i) r.heatFlow[i] = sg * beta * 40 * bell(r.temp[i], 100, 3);
+        r.time.clear();
+        near(analysePeak(r, Window{0, 80, 120}, endoUp(BaselineKind::Linear)).enthalpy, sg * 40, 0.4, "no time column: sign and size of the enthalpy");
     }
 }
 

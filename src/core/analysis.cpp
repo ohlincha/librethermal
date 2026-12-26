@@ -18,6 +18,13 @@ Analysis analyse(const Run &run, Settings *s, bool followFile) {
             for (int k = 0; k < run.segments.size(); ++k) s->peakWindows << suggestPeaks(run, k);
         }
         for (const Window &w : s->peakWindows) a.peaks << analysePeak(run, w, s->dsc);
+        // a signal that changes at the end of a window because the next peak begins there says nothing against the baseline
+        for (DscPeak &p : a.peaks)
+            for (const DscPeak &q : a.peaks) {
+                if (!p.ok || !q.ok || p.window.segment != q.window.segment) continue;
+                if (q.ip > p.ip && q.i0 - p.i1 < p.i1 - p.i0) p.endShare[1] = 0;
+                if (q.ip < p.ip && p.i0 - q.i1 < p.i1 - p.i0) p.endShare[0] = 0;
+            }
         for (const Window &w : s->glassWindows) a.glass << analyseGlass(run, w, s->dsc);
         a.findings << checkDsc(run, a.peaks, a.glass, s->dsc);
     }

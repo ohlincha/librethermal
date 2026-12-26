@@ -114,9 +114,37 @@ int reach(const QVector<double> &T, int i, int step, double kelvin, int lo, int 
     return k;
 }
 
-}  // namespace
+// The straight line through the 5 K of signal beside a window (outside it), and whether it runs like a baseline
+struct Beside {
+    Line line;
+    bool used = false;                      // false also with fewer than four points: nothing to say
+    double middle = 0;                      // the mean temperature of its points
+    double miss = 0, missNoise = 0;         // at the window's end: line minus signal, and what noise alone gives
+    double bend = 0, bendNoise = INFINITY;  // slope of one half minus the other
+    double slopeNoise = 0;
+};
+Beside beside(const QVector<double> &T, const QVector<double> &e, int end, int step, double level, const Segment &g) {
+    Beside x;
+    const int far = reach(T, end, step, 5, g.begin, g.end - 1), a = std::min(far, end), b = std::max(far, end), n = b - a + 1;
+    if (n < 4) return x;
+    x.line = fitLine(T, e, a, b + 1);
+    x.used = x.line.valid();
+    QVector<double> steps;   // between neighbours, the line's own slope left out
+    for (int i = a; i <= b; ++i) {
+        x.middle += T[i] / n;
+        if (i > a) steps << e[i] - e[i - 1] - x.line.b * (T[i] - T[i - 1]);
+    }
+    const double noise = robustSigma(steps) / std::sqrt(2.0), span = std::max(1e-9, std::abs(T[b] - T[a]));
+    x.slopeNoise = std::max(1e-12, noise * std::sqrt(12.0 / n) / span);
+    x.miss = std::abs(x.line.at(T[end]) - level), x.missNoise = noise * std::sqrt(4.0 / n + 0.2);
+    if (n >= 5) {
+        const int mid = (a + b) / 2;
+        x.bend = std::abs(fitLine(T, e, a, mid + 1).b - fitLine(T, e, mid, b + 1).b), x.bendNoise = 4 * x.slopeNoise;
+    }
+    return x;
+}
 
-DscPeak analysePeak(const Run &run, const Window &w, const DscSettings &s) {
+DscPeak peakWith(const Run &run, const Window &w, const DscSettings &s) {
     DscPeak p;
     p.window = w;
     if (!run.hasHeatFlow()) {
@@ -141,21 +169,47 @@ DscPeak analysePeak(const Run &run, const Window &w, const DscSettings &s) {
     if (run.hasTime()) t = run.time;
     else if (std::isfinite(g.rate) && std::abs(g.rate) > 0) {
         t.resize(run.size());
-        for (int i = 0; i < run.size(); ++i) t[i] = T[i] / (g.rate / 60);
+        for (int i = 0; i < run.size(); ++i) t[i] = (T[i1] > T[i0] ? T[i] : -T[i]) / (std::abs(g.rate) / 60);
     }
     if (s.baseline == BaselineKind::Sigmoidal) {
-        // the tangents before and after the window, weighted by the share of the peak area passed (iterated)
-        Line pre = fitLine(T, e, reach(T, i0, -1, 5, g.begin, g.end - 1), i0 + 1), post = fitLine(T, e, i1, reach(T, i1, 1, 5, g.begin, g.end - 1) + 1);
-        if (!pre.valid() || i0 - g.begin < 3) pre = Line{e0, 0};
-        if (!post.valid() || g.end - 1 - i1 < 3) post = Line{e1, 0};
-        // A tangent on the flank of a neighbouring peak, carried on across the window, would pull the baseline far away. It counts
-        // only when it runs like a baseline: over the window it stays within 5 % of the peak's height of a level line or of the
-        // straight line between the window's ends. Else the level at that end is used
+        // the straight lines before and after the window, weighted by the share of the peak area passed (iterated)
         double high = 0;
-        for (int k = 0; k < m; ++k) high = std::max(high, std::abs(e[i0 + k] - B[k]));
-        const double wide = std::abs(T[i1] - T[i0]), chord = (e1 - e0) / (T[i1] - T[i0]);
-        for (auto end : {std::make_pair(&pre, e0), std::make_pair(&post, e1)})
-            if (std::min(std::abs(end.first->b), std::abs(end.first->b - chord)) * wide > 0.05 * high) *end.first = Line{end.second, 0}, p.tangentLeftOut = true;
+        QVector<double> above(run.size(), 0.0);
+        for (int k = 0; k < m; ++k) above[i0 + k] = e[i0 + k] - B[k], high = std::max(high, std::abs(above[i0 + k]));
+        const double wide = std::abs(T[i1] - T[i0]), chord = (e1 - e0) / (T[i1] - T[i0]), areaT = std::abs(trapz(T, above, i0, i1));
+        Beside pre = beside(T, e, i0, -1, e0, g), post = beside(T, e, i1, 1, e1, g);
+        // A line that misses the signal at the window's end by more than its noise, or bends: a glass transition or another peak
+        // is there, and it is no baseline
+        for (Beside *x : {&pre, &post})
+            if (x->used && (x->miss > 0.02 * high + 3 * x->missNoise || x->bend * wide > 0.2 * high + 4 * x->bendNoise * wide)) x->used = false, p.tangentLeftOut = true;
+        for (int side = 0; side < 2; ++side) {
+            const Beside &x = side ? post : pre;
+            if (x.line.valid() && x.miss > 3 * x.missNoise && areaT > 0) p.endShare[side] = x.miss * wide / 2 / areaT;
+        }
+        // too few or too noisy points for a slope: the straight line between the two ends
+        for (Beside *x : {&pre, &post})
+            if (x->used && x->slopeNoise * wide * wide / 8 > 0.05 * areaT) pre.used = post.used = false, p.tangentLeftOut = true;
+        if (pre.used && post.used) {
+            // The area under the baseline changes by |difference of the slopes| wide² / 8
+            const double differ = std::abs(pre.line.b - post.line.b), uncertain = std::hypot(pre.slopeNoise, post.slopeNoise);
+            if (differ * wide * wide / 8 > 0.02 * areaT) {
+                if (differ < 3 * uncertain) {   // by noise only: one slope for both
+                    const double wa = 1 / (pre.slopeNoise * pre.slopeNoise), wb = 1 / (post.slopeNoise * post.slopeNoise), both = (pre.line.b * wa + post.line.b * wb) / (wa + wb);
+                    for (Beside *x : {&pre, &post}) x->line = {x->line.at(x->middle) - both * x->middle, both};
+                } else if (differ * wide * wide / 8 > 0.05 * areaT) {   // two straight lines that do not fit together: the steeper one is a flank
+                    // or, when both leave the line between the window's ends, the baseline is curved, which moves the area by two thirds
+                    // of that; the curve does not tell which
+                    const double share = differ * wide * wide / 8 / areaT;
+                    if (share < 0.3 && std::min(std::abs(pre.line.b - chord), std::abs(post.line.b - chord)) > 0.25 * differ) p.edgeShare = std::max(p.edgeShare, 2 * share / 3);
+                    (std::abs(pre.line.b) > std::abs(post.line.b) ? pre : post).used = false, p.tangentLeftOut = true;
+                }
+            }
+        }
+        // in place of a line that is not used: the slope of the other one through the signal at this end; without any, the straight
+        // line between the two ends
+        const double slope = pre.used ? pre.line.b : post.used ? post.line.b : chord;
+        if (!pre.used) pre.line = {e0 - slope * T[i0], slope};
+        if (!post.used) post.line = {e1 - slope * T[i1], slope};
         for (int it = 0; it < 8; ++it) {
             QVector<double> cum(m, 0.0);
             for (int k = 1; k < m; ++k) {
@@ -167,7 +221,7 @@ DscPeak analysePeak(const Run &run, const Window &w, const DscSettings &s) {
             if (!(tot > 0)) break;
             for (int k = 0; k < m; ++k) {
                 const double a = cum[k] / tot;
-                B[k] = (1 - a) * pre.at(T[i0 + k]) + a * post.at(T[i0 + k]);
+                B[k] = (1 - a) * pre.line.at(T[i0 + k]) + a * post.line.at(T[i0 + k]);
             }
         }
     }
@@ -220,7 +274,7 @@ DscPeak analysePeak(const Run &run, const Window &w, const DscSettings &s) {
         for (int i = from; to >= 0 && i != to; i += step) {
             const double x = sign * v[i - i0];
             if (!std::isfinite(x)) continue;
-            if (x > 0 && (a < 0 || x > sign * v[a - i0])) a = i;
+            if (x > 0.1 * std::abs(v[to - i0]) && (a < 0 || x > sign * v[a - i0])) a = i;
             else if (a >= 0 && x < 0.5 * sign * v[a - i0] && sign * v[a - i0] - x > 8 * noise) return a;
         }
         return to;
@@ -249,6 +303,25 @@ DscPeak analysePeak(const Run &run, const Window &w, const DscSettings &s) {
     }
     p.ok = true;
     return p;
+}
+
+}  // namespace
+
+DscPeak analysePeak(const Run &run, const Window &w, const DscSettings &s) {
+    DscPeak p = peakWith(run, w, s);
+    if (!p.ok) return p;
+    // the same with the other baseline: where the two differ, the curve does not decide which area is right
+    DscSettings with = s;
+    with.baseline = s.baseline == BaselineKind::Linear ? BaselineKind::Sigmoidal : BaselineKind::Linear;
+    const DscPeak q = peakWith(run, w, with);
+    p.otherArea = q.area, p.otherEnthalpy = q.enthalpy;
+    if (s.baseline == BaselineKind::Linear) p.edgeShare = q.edgeShare, p.endShare[0] = q.endShare[0], p.endShare[1] = q.endShare[1];
+    return p;
+}
+
+double heatDoubt(const DscPeak &p) {
+    const double other = std::abs(p.otherArea - p.area) / std::max(std::abs(p.area), 1e-12);
+    return std::isfinite(other) ? std::max({other, p.edgeShare, p.endShare[0], p.endShare[1]}) : 0;
 }
 
 GlassTransition analyseGlass(const Run &run, const Window &w, const DscSettings &s) {
@@ -306,7 +379,7 @@ GlassTransition analyseGlass(const Run &run, const Window &w, const DscSettings 
     }
     if (std::isfinite(gt.midpoint)) {
         gt.step = post.at(gt.midpoint) - pre.at(gt.midpoint);
-        if (perGram && std::isfinite(g.rate) && std::abs(g.rate) > 0) gt.deltaCp = gt.step / (g.rate / 60);
+        if (perGram && std::isfinite(g.rate) && std::abs(g.rate) > 0) gt.deltaCp = (T[i1] > T[i0] ? 1 : -1) * gt.step / (g.rate / 60);   // above minus below the transition, on cooling, too
         else if (!perGram) gt.error = QStringLiteral("Sample mass not known: no ΔCp.");
         else gt.error = QStringLiteral("No heating rate: no ΔCp.");
     }

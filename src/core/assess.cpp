@@ -387,6 +387,16 @@ struct Builder {
             const bool light = weighing > kWeighingMatters - 1e-9;   // false when the mass is not known (heat flow in W/g)
             if (light)
                 why << Cause{weighing, QStringLiteral("A weighing error of %1 mg changes every %2 by %3 %.").arg(kWeighingMg).arg(quantity, f(100 * weighing, 0)), QStringLiteral("Use more sample.")};
+            for (int k = 0; k < count; ++k) {
+                const DscPeak &p = peaks[k];
+                const double doubt = heatDoubt(p);
+                if (!std::isfinite(p.enthalpy) || doubt < kBaselineMatters) continue;
+                const bool linear = st.baseline == BaselineKind::Linear;
+                const QString says = std::max({p.edgeShare, p.endShare[0], p.endShare[1]}) < doubt ? QStringLiteral("ΔH depends on the baseline: %1 J/g with a %2 one").arg(f(p.otherEnthalpy, 1), baselineName(linear ? BaselineKind::Sigmoidal : BaselineKind::Linear))
+                                                         : QStringLiteral("ΔH uncertain by about %1 %: no straight baseline beside the peak").arg(f(100 * doubt, 0));
+                mark(Mark::Peak, k, Mark::Heat, Level::Check, doubt, "baseline", says);
+                why << Cause{doubt, QStringLiteral("Peak %1: ").arg(k + 1) + says + QLatin1Char('.'), QStringLiteral("Choose a window whose ends lie on straight baseline.")};
+            }
             for (int k = 0; k < glass.size(); ++k) {   // ΔCp is calculated with the mean rate of the segment
                 const GlassTransition &gt = glass[k];
                 if (!gt.ok) continue;
