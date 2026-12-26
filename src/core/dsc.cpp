@@ -69,7 +69,9 @@ struct Slopes {
 };
 Slopes slopes(const Run &run, const QVector<double> &y, int i0, int i1, double kelvin) {
     const QVector<double> &u = run.hasTime() ? run.time : run.temp;
-    const double half = kelvin / 2 * std::abs(u[i1] - u[i0]) / std::max(1e-9, std::abs(run.temp[i1] - run.temp[i0])) * (1 + 1e-6);
+    const double span = std::abs(u[i1] - u[i0]);
+    // a third of a mean sampling step more, so that a step that varies a little loses no point
+    const double half = kelvin / 2 * span / std::max(1e-9, std::abs(run.temp[i1] - run.temp[i0])) + span / (i1 - i0) / 3;
     Slopes out{QVector<double>(i1 - i0 + 1, NAN), QVector<double>(i1 - i0 + 1, NAN)};
     for (int i = i0; i <= i1; ++i) {
         int a = i, b = i;
@@ -183,18 +185,36 @@ DscPeak analysePeak(const Run &run, const Window &w, const DscSettings &s) {
     p.baseline.resize(m);
     for (int k = 0; k < m; ++k) p.baseline[k] = s.exoUp ? -B[k] : B[k];
 
-    // tangents at the steepest points of the leading and trailing edges, onto the baseline (d = 0)
-    const QVector<double> sl = slopeT(run, d, i0, i1, 2);
+    // tangents at the steepest points of the leading and trailing edges, onto the baseline (d = 0). The slopes are smoothed over
+    // 2 K, or less on a narrow peak: a third of its area divided by its height (about its width at half height)
     const double sgn = p.endothermic ? 1 : -1;
-    const bool up = T[i1] > T[i0];   // heating: the leading edge is at lower temperature
+    const double dir = T[i1] > T[i0] ? 1 : -1;   // heating: the leading edge is at lower temperature
+    const double width = big > 0 ? std::abs(trapz(run.hasTime() ? run.time : T, d, i0, i1)) / big * (run.hasTime() ? std::abs((T[i1] - T[i0]) / (run.time[i1] - run.time[i0])) : 1) : 0;
+    const Slopes sl = slopes(run, d, i0, i1, std::clamp(width / 3, 0.2, 2.0));
+    // Where the sample's own temperature stalls or turns back while it melts or crystallises, a slope against temperature means
+    // nothing: there the tangent is drawn against time, and the temperature read where it meets the baseline
+    const auto onPeak = [&](int i) { return d[i] * sgn >= 0.1 * big; };
+    bool stalls = false;
+    if (run.hasTime()) {
+        const double mean = (T[i1] - T[i0]) / (run.time[i1] - run.time[i0]);
+        for (int i = i0; i <= i1; ++i) stalls |= onPeak(i) && sl.T[i - i0] / mean < 0.3;
+    }
+    QVector<double> v(m, NAN);   // how steeply the signal rises towards the peak (or, negative, falls after it) along the scan
+    for (int k = 0; k < m; ++k)
+        if (onPeak(i0 + k)) v[k] = sgn * (stalls ? sl.y[k] : dir * sl.perT(k));
     int lead = -1, trail = -1;
     for (int i = i0; i <= i1; ++i) {
-        const double v = sl[i - i0] * sgn * (up ? 1 : -1);   // rising towards the peak along the scan direction
-        if (i < ip && std::isfinite(v) && (lead < 0 || v > sl[lead - i0] * sgn * (up ? 1 : -1))) lead = i;
-        if (i > ip && std::isfinite(v) && (trail < 0 || v < sl[trail - i0] * sgn * (up ? 1 : -1))) trail = i;
+        if (i < ip && v[i - i0] > 0 && (lead < 0 || v[i - i0] > v[lead - i0])) lead = i;
+        if (i > ip && v[i - i0] < 0 && (trail < 0 || v[i - i0] < v[trail - i0])) trail = i;
     }
-    if (lead >= 0 && std::abs(sl[lead - i0]) > 0) p.onset = T[lead] - d[lead] / sl[lead - i0];
-    if (trail >= 0 && std::abs(sl[trail - i0]) > 0) p.endset = T[trail] - d[trail] / sl[trail - i0];
+    const auto meets = [&](int i) {   // the temperature where the tangent at point i meets the baseline; none beyond the segment
+        double at = NAN;
+        if (i < 0) return at;
+        if (!stalls) at = T[i] - d[i] / sl.perT(i - i0);
+        else at = valueAt(run.time, T, run.time[i] - d[i] / sl.y[i - i0], g.begin, g.end);
+        return at >= std::min(g.tStart, g.tEnd) && at <= std::max(g.tStart, g.tEnd) ? at : NAN;
+    };
+    p.onset = meets(lead), p.endset = meets(trail);
 
     // area over time
     if (t.isEmpty()) {

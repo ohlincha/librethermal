@@ -1719,6 +1719,19 @@ void testNumbers() {
         c.flow = [&](double x) { return beta * 50 * bell(x, 150, 3); };
         near(analysePeak(curveRun(c), Window{0, 132, 168}, endoUp(BaselineKind::Linear)).onset, 144, 0.3, "uneven sampling: onset");
     }
+    // a narrow peak, as of a pure metal: a straight rise from 156.6 °C, then a decay; 2 K of smoothing put the onset too low
+    for (double rise : {0.6, 1.0, 1.5}) {
+        Curve c;
+        c.dt = 0.2, c.from = 120, c.to = 190;
+        const double on = 156.6, top = 156.6 + rise, tau = 0.4 * rise, high = 28.5 / (rise / 2 + tau) * beta;
+        c.flow = [=](double x) { return x < on ? 0 : x < top ? high * (x - on) / rise : high * std::exp(-(x - top) / tau); };
+        const DscPeak p = analysePeak(curveRun(c), Window{0, 150, 165}, endoUp(BaselineKind::Linear));
+        near(p.enthalpy, 28.5, 0.3, "narrow peak: enthalpy");
+        near(p.onset, on, 0.05, "narrow peak: onset");
+        // the same on a sample whose temperature turns back while it melts
+        c.lag = [=](double x) { return x < on ? 0.0 : x < top ? 1.8 * (x - on) : 1.8 * rise * std::exp(-(x - top) / rise); };
+        near(analysePeak(curveRun(c), Window{0, 150, 165}, endoUp(BaselineKind::Linear)).onset, on, 0.15, "temperature turning back: onset");
+    }
 }
 
 int main(int argc, char **argv) {
