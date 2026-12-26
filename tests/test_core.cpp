@@ -1732,6 +1732,14 @@ void testNumbers() {
         c.lag = [=](double x) { return x < on ? 0.0 : x < top ? 1.8 * (x - on) : 1.8 * rise * std::exp(-(x - top) / rise); };
         near(analysePeak(curveRun(c), Window{0, 150, 165}, endoUp(BaselineKind::Linear)).onset, on, 0.15, "temperature turning back: onset");
     }
+    {   // the window begins on the tail of an event of the other sign: no first peak
+        Curve c;
+        c.dt = 0.1;
+        c.flow = [=](double x) { return 0.2 + beta * 20 * bell(x, 150, 4.8) - 0.055 * std::exp(-0.5 * std::pow((x - 120) / 2, 2)); };
+        const DscPeak p = analysePeak(curveRun(c), Window{0, 121, 178}, endoUp(BaselineKind::Linear));
+        check(!p.overlapping, "a tail at the window's end is no peak");
+        near(p.onset, 140.4, 2, "a tail at the window's end: onset");
+    }
     // a second peak on either side in the same window: the onset was that of the largest peak, the endset, too
     for (double other : {130.0, 170.0}) {
         Curve c;

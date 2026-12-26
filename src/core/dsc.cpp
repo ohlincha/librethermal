@@ -271,11 +271,16 @@ DscPeak peakWith(const Run &run, const Window &w, const DscSettings &s) {
                          (stalls ? std::abs((T[i1] - T[i0]) / (run.time[i1] - run.time[i0])) : 1);
     const auto outer = [&](int from, int to, int step, double sign) {   // the steepest point of the outer peak, or `to`
         int a = -1;
+        // a peak begins on level signal: steepest at the window's end already, it is the tail of something outside the window
+        const double edge = sign * sgn * (stalls ? sl.y[from - i0] : dir * sl.perT(from - i0));
         for (int i = from; to >= 0 && i != to; i += step) {
             const double x = sign * v[i - i0];
             if (!std::isfinite(x)) continue;
             if (x > 0.1 * std::abs(v[to - i0]) && (a < 0 || x > sign * v[a - i0])) a = i;
-            else if (a >= 0 && x < 0.5 * sign * v[a - i0] && sign * v[a - i0] - x > 8 * noise) return a;
+            else if (a >= 0 && x < 0.5 * sign * v[a - i0] && sign * v[a - i0] - x > 8 * noise) {
+                if (!(edge > 0.5 * sign * v[a - i0])) return a;
+                a = -1;   // go on: a real one may follow
+            }
         }
         return to;
     };
