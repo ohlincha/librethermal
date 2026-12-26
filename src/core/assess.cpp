@@ -408,6 +408,9 @@ struct Builder {
                 if (light && glass[k].ok) mark(Mark::Glass, k, Mark::Heat, Level::Check, weighing, "mass", QStringLiteral("ΔCp ± %1 % of its value from weighing").arg(f(100 * weighing, 0)));
         }
 
+        for (int k = 0; k < count; ++k)   // true of the numbers as they stand: a remark
+            if (peaks[k].overlapping) mark(Mark::Peak, k, 0, Level::Ok, 0, "overlap", QStringLiteral("Overlapping peaks: onset of the first, endset of the last, ΔH of all"));
+
         QVector<Cause> why;
         QVector<QVector<Cell>> rows;
         auto rate = [&](Mark::Row row, int k, const QString &name, int segment, double from, double to) {

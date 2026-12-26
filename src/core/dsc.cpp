@@ -190,7 +190,8 @@ DscPeak analysePeak(const Run &run, const Window &w, const DscSettings &s) {
     const double sgn = p.endothermic ? 1 : -1;
     const double dir = T[i1] > T[i0] ? 1 : -1;   // heating: the leading edge is at lower temperature
     const double width = big > 0 ? std::abs(trapz(run.hasTime() ? run.time : T, d, i0, i1)) / big * (run.hasTime() ? std::abs((T[i1] - T[i0]) / (run.time[i1] - run.time[i0])) : 1) : 0;
-    const Slopes sl = slopes(run, d, i0, i1, std::clamp(width / 3, 0.2, 2.0));
+    const double smooth = std::clamp(width / 3, 0.2, 2.0);
+    const Slopes sl = slopes(run, d, i0, i1, smooth);
     // Where the sample's own temperature stalls or turns back while it melts or crystallises, a slope against temperature means
     // nothing: there the tangent is drawn against time, and the temperature read where it meets the baseline
     const auto onPeak = [&](int i) { return d[i] * sgn >= 0.1 * big; };
@@ -207,6 +208,26 @@ DscPeak analysePeak(const Run &run, const Window &w, const DscSettings &s) {
         if (i < ip && v[i - i0] > 0 && (lead < 0 || v[i - i0] > v[lead - i0])) lead = i;
         if (i > ip && v[i - i0] < 0 && (trail < 0 || v[i - i0] < v[trail - i0])) trail = i;
     }
+    // A second peak or a shoulder on a flank: going up from the outside, the slope passes a maximum and falls below half of it (by
+    // more than its noise) before the steepest point. The onset is that of the first peak, the endset that of the last
+    QVector<double> bends;
+    for (int i = i0 + 1; i < i1; ++i) bends << d[i - 1] - 2 * d[i] + d[i + 1];
+    const double perPoint = std::abs(T[i1] - T[i0]) / (m - 1);
+    const double noise = robustSigma(bends) / std::sqrt(6.0) * std::sqrt(12.0) / (std::sqrt(std::max(5.0, smooth / perPoint)) * std::max(5 * perPoint, smooth)) *
+                         (stalls ? std::abs((T[i1] - T[i0]) / (run.time[i1] - run.time[i0])) : 1);
+    const auto outer = [&](int from, int to, int step, double sign) {   // the steepest point of the outer peak, or `to`
+        int a = -1;
+        for (int i = from; to >= 0 && i != to; i += step) {
+            const double x = sign * v[i - i0];
+            if (!std::isfinite(x)) continue;
+            if (x > 0 && (a < 0 || x > sign * v[a - i0])) a = i;
+            else if (a >= 0 && x < 0.5 * sign * v[a - i0] && sign * v[a - i0] - x > 8 * noise) return a;
+        }
+        return to;
+    };
+    const int first = outer(i0, lead, 1, 1), last = outer(i1, trail, -1, -1);
+    p.overlapping = first != lead || last != trail;
+    lead = first, trail = last;
     const auto meets = [&](int i) {   // the temperature where the tangent at point i meets the baseline; none beyond the segment
         double at = NAN;
         if (i < 0) return at;

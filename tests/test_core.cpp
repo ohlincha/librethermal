@@ -1732,6 +1732,26 @@ void testNumbers() {
         c.lag = [=](double x) { return x < on ? 0.0 : x < top ? 1.8 * (x - on) : 1.8 * rise * std::exp(-(x - top) / rise); };
         near(analysePeak(curveRun(c), Window{0, 150, 165}, endoUp(BaselineKind::Linear)).onset, on, 0.15, "temperature turning back: onset");
     }
+    // a second peak on either side in the same window: the onset was that of the largest peak, the endset, too
+    for (double other : {130.0, 170.0}) {
+        Curve c;
+        c.flow = [=](double x) { return 0.2 + beta * (60 * bell(x, 150, 4) + 20 * bell(x, other, 4)); };
+        const DscPeak p = analysePeak(curveRun(c), Window{0, other < 150 ? 105 : 125, other < 150 ? 175 : 195}, endoUp(BaselineKind::Linear));
+        near(p.enthalpy, 80, 0.4, "two peaks in the window: enthalpy of both");
+        near(p.peakT, 150, 0.2, "two peaks in the window: peak");
+        near(p.onset, std::min(other, 150.0) - 8, 0.4, "two peaks in the window: onset of the first");
+        near(p.endset, std::max(other, 150.0) + 8, 0.4, "two peaks in the window: endset of the last");
+#ifndef OLDCORE
+        check(p.overlapping, "two peaks in the window: said");
+        Settings s;
+        s.dsc.exoUp = false, s.autoPeaks = false, s.peakWindows = {p.window};
+        check(marks(analyse(curveRun(c), &s).assessment, Mark::Peak, 0, "overlap", 0, "onset of the first"), "two peaks in the window: at the number");
+        for (const Window &one : {Window{0, 125, 175}, Window{0, 142, 160}}) {
+            c.flow = [=](double x) { return 0.2 + beta * 60 * bell(x, 150, 4); };
+            check(!analysePeak(curveRun(c), one, endoUp(BaselineKind::Linear)).overlapping, "one peak is one peak");
+        }
+#endif
+    }
 }
 
 int main(int argc, char **argv) {

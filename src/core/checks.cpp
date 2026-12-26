@@ -173,6 +173,9 @@ Findings checkDsc(const Run &run, const QVector<DscPeak> &peaks, const QVector<G
         if (p.ok && p.tangentLeftOut)
             out << make("peak", Finding::Note, QStringLiteral("Peak %1: no straight baseline beside it, for example because of another peak.").arg(where),
                         QStringLiteral("Compare its enthalpy with the linear baseline."));
+        if (p.ok && p.overlapping)
+            out << make("peak", Finding::Note, QStringLiteral("Peak %1: two or more overlapping peaks. The onset is that of the first, the endset that of the last, the enthalpy that of all.").arg(where),
+                        QStringLiteral("For each peak alone, choose a window of its own."));
     }
     for (const GlassTransition &g : glass) {
         const QString where = QStringLiteral("%1–%2").arg(g.window.from, 0, 'f', 0).arg(deg(g.window.to));
