@@ -1678,6 +1678,49 @@ void testHoldLoss() {
     check(t.tga.ok && t.tga.steps.size() == 1 && t.tga.holds.isEmpty() && !hasFinding(t.findings, Finding::Note, "carbon"), "gas changed in the ramp: no hold row");
 }
 
+// Peaks with known values that were reported wrong up to 0.1.5. Everything runs over x, the programme temperature along the scan.
+struct Curve {
+    double rate = 10, from = 50, to = 250, dt = 0.5, dtFar = 0;   // dtFar: sampling away from the peak, 0: the same
+    std::function<double(double)> flow = {};                       // endothermic positive, W/g
+    std::function<double(double)> lag = {};                        // what the sample's temperature stays behind
+    double dense0 = 0, dense1 = 0;                                 // where dt holds
+};
+Run curveRun(const Curve &c) {
+    Run r;
+    r.heatFlowPerGram = true, r.exoUp = Stated::No;
+    double x = c.from;
+    for (double t = 0; x <= c.to;) {
+        r.time << t, r.temp << x - (c.lag ? c.lag(x) : 0), r.heatFlow << c.flow(x);
+        const double d = c.dtFar > 0 && (x < c.dense0 || x > c.dense1) ? c.dtFar : c.dt;
+        t += d, x += d * c.rate / 60;
+    }
+    detectSegments(&r);
+    return r;
+}
+double bell(double x, double c, double s) { return std::exp(-0.5 * (x - c) * (x - c) / s / s) / (s * std::sqrt(2 * kPi)); }
+double area(double x, double c, double s) { return 0.5 * std::erfc(-(x - c) / (s * std::sqrt(2.0))); }
+DscSettings endoUp(BaselineKind b) {
+    DscSettings s;
+    s.exoUp = false, s.baseline = b;
+    return s;
+}
+
+void testNumbers() {
+    const double beta = 10.0 / 60;
+    {   // sampled densely in the peak, sparsely beside it: the 5 K beside the window were 40 K, with another peak in them
+        Curve c;
+        c.dt = 0.25, c.dtFar = 4, c.dense0 = 130, c.dense1 = 170;
+        c.flow = [&](double x) { return 0.2 + 0.0005 * x + beta * (50 * bell(x, 150, 3) + 60 * bell(x, 95, 4)); };
+        const DscPeak p = analysePeak(curveRun(c), Window{0, 132, 168}, endoUp(BaselineKind::Sigmoidal));
+        near(p.enthalpy, 50, 0.5, "uneven sampling: enthalpy (1 %)");
+        check(!p.tangentLeftOut, "uneven sampling: the straight baseline beside the peak is used");
+        // the sampling changes on the flank
+        c.dense0 = 147.5, c.dense1 = 153, c.dt = 0.5, c.dtFar = 5;
+        c.flow = [&](double x) { return beta * 50 * bell(x, 150, 3); };
+        near(analysePeak(curveRun(c), Window{0, 132, 168}, endoUp(BaselineKind::Linear)).onset, 144, 0.3, "uneven sampling: onset");
+    }
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     testReaders();
@@ -1692,6 +1735,7 @@ int main(int argc, char **argv) {
     testTrios();
     testTriosXls();
     testHoldLoss();
+    testNumbers();
     if (failures) {
         std::printf("%d failures\n", failures);
         return 1;

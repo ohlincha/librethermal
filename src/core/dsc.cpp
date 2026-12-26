@@ -61,19 +61,55 @@ double meanAround(const QVector<double> &y, int i, int lo, int hi) {
     return n ? s / n : NAN;
 }
 
-int pointsFor(const Run &run, int i0, int i1, double kelvin) {
-    const double per = std::abs(run.temp[i1] - run.temp[i0]) / std::max(1, i1 - i0);
-    return std::max(5, int(std::lround(kelvin / std::max(per, 1e-9))) | 1);
+// Slopes along [i0, i1], each from a parabola through the points within `kelvin` / 2 on either side (at least five). It is fitted
+// over the time (without a time: over the temperature) that each point has, so uneven sampling does not matter.
+struct Slopes {
+    QVector<double> y, T;   // d(y)/du and dT/du
+    double perT(int k) const { return std::abs(T[k]) > 1e-12 ? y[k] / T[k] : NAN; }   // d(y)/dT
+};
+Slopes slopes(const Run &run, const QVector<double> &y, int i0, int i1, double kelvin) {
+    const QVector<double> &u = run.hasTime() ? run.time : run.temp;
+    const double half = kelvin / 2 * std::abs(u[i1] - u[i0]) / std::max(1e-9, std::abs(run.temp[i1] - run.temp[i0])) * (1 + 1e-6);
+    Slopes out{QVector<double>(i1 - i0 + 1, NAN), QVector<double>(i1 - i0 + 1, NAN)};
+    for (int i = i0; i <= i1; ++i) {
+        int a = i, b = i;
+        while (a > i0 && std::abs(u[a - 1] - u[i]) <= half) --a;
+        while (b < i1 && std::abs(u[b + 1] - u[i]) <= half) ++b;
+        while (b - a < 4 && (a > i0 || b < i1)) {
+            if (b == i1 || (a > i0 && std::abs(u[a - 1] - u[i]) <= std::abs(u[b + 1] - u[i]))) --a;
+            else ++b;
+        }
+        double S[5] = {0}, Y[3] = {0}, Q[3] = {0};
+        for (int k = a; k <= b; ++k) {
+            const double x = (u[k] - u[i]) / half, dT = run.temp[k] - run.temp[i];
+            double f = 1;
+            for (int q = 0; q < 5; ++q) {
+                S[q] += f;
+                if (q < 3) Y[q] += f * y[k], Q[q] += f * dT;
+                f *= x;
+            }
+        }
+        const double det = S[0] * (S[2] * S[4] - S[3] * S[3]) - S[1] * (S[1] * S[4] - S[2] * S[3]) + S[2] * (S[1] * S[3] - S[2] * S[2]);
+        if (!(std::abs(det) > 1e-9)) continue;   // the same time or temperature at all these points
+        const double c0 = S[2] * S[3] - S[1] * S[4], c1 = S[0] * S[4] - S[2] * S[2], c2 = S[1] * S[2] - S[0] * S[3];
+        out.y[i - i0] = (c0 * Y[0] + c1 * Y[1] + c2 * Y[2]) / det / half;
+        out.T[i - i0] = (c0 * Q[0] + c1 * Q[1] + c2 * Q[2]) / det / half;
+    }
+    return out;
 }
-
 // d(y)/dT along [i0, i1], smoothed over about `kelvin`
 QVector<double> slopeT(const Run &run, const QVector<double> &y, int i0, int i1, double kelvin) {
-    const int w = std::min(pointsFor(run, i0, i1, kelvin), ((i1 - i0 + 1) - 1) | 1);
-    const QVector<double> dy = savitzkyGolay(y.mid(i0, i1 - i0 + 1), w, 2, 1);
-    const QVector<double> dT = savitzkyGolay(run.temp.mid(i0, i1 - i0 + 1), w, 2, 1);
-    QVector<double> out(dy.size());
-    for (int i = 0; i < dy.size(); ++i) out[i] = std::abs(dT[i]) > 1e-12 ? dy[i] / dT[i] : NAN;
+    const Slopes s = slopes(run, y, i0, i1, kelvin);
+    QVector<double> out(i1 - i0 + 1);
+    for (int k = 0; k < out.size(); ++k) out[k] = s.perT(k);
     return out;
+}
+
+// the last point from i on in direction `step` that is within `kelvin` of point i (at least five points on), inside [lo, hi]
+int reach(const QVector<double> &T, int i, int step, double kelvin, int lo, int hi) {
+    int k = i;
+    while (k + step >= lo && k + step <= hi && (std::abs(k + step - i) <= 5 || std::abs(T[k + step] - T[i]) <= kelvin)) k += step;
+    return k;
 }
 
 }  // namespace
@@ -107,8 +143,7 @@ DscPeak analysePeak(const Run &run, const Window &w, const DscSettings &s) {
     }
     if (s.baseline == BaselineKind::Sigmoidal) {
         // the tangents before and after the window, weighted by the share of the peak area passed (iterated)
-        const int k5 = pointsFor(run, i0, i1, 5);
-        Line pre = fitLine(T, e, std::max(g.begin, i0 - k5), i0 + 1), post = fitLine(T, e, i1, std::min(g.end, i1 + k5 + 1));
+        Line pre = fitLine(T, e, reach(T, i0, -1, 5, g.begin, g.end - 1), i0 + 1), post = fitLine(T, e, i1, reach(T, i1, 1, 5, g.begin, g.end - 1) + 1);
         if (!pre.valid() || i0 - g.begin < 3) pre = Line{e0, 0};
         if (!post.valid() || g.end - 1 - i1 < 3) post = Line{e1, 0};
         // A tangent on the flank of a neighbouring peak, carried on across the window, would pull the baseline far away. It counts
