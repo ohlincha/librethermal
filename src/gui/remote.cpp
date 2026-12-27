@@ -116,7 +116,7 @@ Remote::Remote(MainWindow *w) : QObject(w), w_(w) {
     });
     add("wait", "[SECONDS]", "Answers when the simulation has ended (at most SECONDS, 600 without)", "wait 30", [this](Args) { return ok(state()); });   // while one is played: read()
     add("clear", "", "Closes the run and resets the settings. The file is not changed", "clear", [this](Args) { w_->clearAll(); return ok(state()); });
-    add("page", "TGA|DSC", "Shows the page TGA steps or DSC peaks", "page DSC", [this](Args a) {
+    add("page", "TGA|DSC|COMPOSITION", "Shows the page TGA steps, DSC peaks or Composition", "page DSC", [this](Args a) {
         QStringList names;
         for (int i = 0; i < w_->modes_->count(); ++i) names << w_->modes_->item(i)->text();
         const int k = find(names, a.join(' '));
@@ -141,12 +141,38 @@ Remote::Remote(MainWindow *w) : QObject(w), w_(w) {
         for (int i = all ? 0 : k; i <= (all ? count - 1 : k); ++i) if (o = pick("gas " + a[0], qobject_cast<QComboBox *>(w_->segments_->cellWidget(i, 3)), {"unknown", "inert", "air"}, a.value(1)); !o["ok"].toBool()) return o;
         return o;
     });
-    add("basis", "initial | TEMPERATURE", "TGA: all mass % are of the initial mass, or of the mass at this temperature (°C)", "basis 120", [this, set](Args a) {
+    add("basis", "initial | dry | final | TEMPERATURE", "TGA: all mass % are of the initial mass, the dry mass (plateau after the volatile loss), the final mass, or the mass at this temperature (°C)", "basis 120", [this, set](Args a) {
         if (a.value(0) == "initial") { w_->refKind_->setCurrentIndex(0); return ok(state()); }
+        if (a.value(0) == "dry" || a.value(0) == "final") { w_->refKind_->setCurrentIndex(a.value(0) == "dry" ? 2 : 3); return ok(state()); }
         const QJsonObject o = set("basis TEMPERATURE", w_->refTemp_, a.value(0), u("Temperature of the mass that is 100 %"));
         if (!o["ok"].toBool()) return o;
         w_->refKind_->setCurrentIndex(1);
         return ok(state());
+    });
+    add("reference", "FILE NAME [CONTENT%] | none", "Composition: adds a reference run (a pure polymer, or a formulation with this content in wt%); none removes all", "reference ps.csv Polystyrene", [this](Args a) {
+        if (a.value(0) == "none") { w_->refs_.clear(); w_->keepReferences(); return ok(state()); }
+        QString why;
+        const double c = a.size() > 2 ? QString(a[2]).remove('%').toDouble() : 100;
+        if (a.size() < 2 || !(c > 0 && c <= 100)) return no(u("Which file, and what is it?"), {"reference FILE NAME"});
+        return w_->addReference(path(a[0]), a[1], c, &why) ? ok(state()) : no(why);
+    });
+    add("range", "FROM TO | auto", "Composition: the temperatures used, in °C", "range 200 650", [this](Args a) {
+        const bool all = a.value(0) == "auto";
+        bool x = false, y = false;
+        const double from = a.value(0).toDouble(&x), to = a.value(1).toDouble(&y);
+        if (!all && (!x || !y || from <= 0 || to < from + 80)) return no(u("From and to in °C, at least 80 K apart, or auto."), {"range FROM TO", "range auto"});
+        w_->compose_.from = all ? NAN : from, w_->compose_.to = all ? NAN : to, w_->compositionTables(), w_->refresh();
+        return ok(state());
+    });
+    add("shift", "KELVIN", "Composition: how far a reference may move beside its heating rate's shift", "shift 20", [this, set](Args a) { return set("shift KELVIN", w_->compShift_, a.value(0), u("Largest shift")); });
+    add("use-hint", "", "Takes the gas and heating rate that the file name states", "use-hint", [this](Args) {
+        if (w_->hintBox_->isHidden()) return no(u("The name states nothing that the file does not."));
+        w_->useHint_->click();
+        return ok(state());
+    });
+    add("composition", "", "Amounts, limits and unexplained losses; the fields of librethermal-cli --compose --json", "composition", [this, nothing](Args) {
+        if (!w_->run_.size() || w_->refs_.isEmpty()) return nothing();
+        return ok(thermal::toJson({w_->composition()}));
     });
     add("smoothing", "KELVIN", "TGA: smoothing window of the DTG in K", "smoothing 10", [this, set](Args a) { return set("smoothing KELVIN", w_->dtgWindow_, a.value(0), u("DTG smoothing window")); });
     add("smallest", "PERCENT", "TGA: smallest mass loss listed as a step, in % of the basis", "smallest 0.5", [this, set](Args a) { return set("smallest PERCENT", w_->minStep_, a.value(0), u("Smallest mass loss listed")); });
@@ -283,15 +309,20 @@ QJsonObject Remote::answersNow() const {
 }
 QJsonObject Remote::tableNow() const {
     if (!w_->analysed_) return no(u("No run open"), {"open FILE", "example tga-air"});
-    const bool dsc = w_->modes_->currentRow() == 1;
-    const QStringList heads = w_->tableHeads(dsc).replaceInStrings("\n", " "), meaning = w_->tableMeaning(dsc);
+    QTableWidget *t = w_->results_;   // the columns that the page shows
+    QStringList heads;
+    QVector<int> columns;
     QJsonObject m;
-    for (int j = 0; j < heads.size(); ++j) m[heads[j]] = meaning[j];
+    for (int j = 0; j < t->columnCount(); ++j) {
+        if (t->isColumnHidden(j)) continue;
+        columns << j, heads << t->horizontalHeaderItem(j)->text().replace('\n', ' ');
+        m[heads.last()] = t->horizontalHeaderItem(j)->toolTip();
+    }
     QJsonArray rows;
     QString text = heads.join('\t') + '\n';
-    for (int i = 0; i < w_->results_->rowCount(); ++i) {
+    for (int i = 0; i < t->rowCount(); ++i) {
         QStringList v;
-        for (int j = 0; j < heads.size(); ++j) v << (w_->results_->item(i, j) ? w_->results_->item(i, j)->text().remove(QChar(0x2060)).replace(QChar(0xa0), ' ').replace('\n', ' ') : QString());
+        for (int j : columns) v << (t->item(i, j) ? t->item(i, j)->text().remove(QChar(0x2060)).replace(QChar(0xa0), ' ').replace('\n', ' ') : QString());
         rows << list(v), text += v.join('\t') + '\n';
     }
     return ok({{"columns", list(heads)}, {"meaning", m}, {"rows", rows}, {"text", text}});
@@ -369,10 +400,10 @@ void Remote::answerWaiting() {
 
 void Remote::bind() {
     MainWindow &w = *w_;
-    name(w.modes_, "page"), name(w.refKind_, "basis"), name(w.refTemp_, "basis"), name(w.dtgWindow_, "smoothing"), name(w.minStep_, "smallest"), name(w.exo_, "exo"), name(w.baseline_, "baseline");
+    name(w.addRef_, "reference"), name(w.removeRef_, "reference"), name(w.refTable_, "reference"), name(w.modes_, "page"), name(w.refKind_, "basis"), name(w.refTemp_, "basis"), name(w.dtgWindow_, "smoothing"), name(w.minStep_, "smallest"), name(w.exo_, "exo"), name(w.baseline_, "baseline");
     for (QWidget *x : {static_cast<QWidget *>(w.tgFrom_), static_cast<QWidget *>(w.tgTo_), static_cast<QWidget *>(w.tgSeg_), static_cast<QWidget *>(w.addTg_), static_cast<QWidget *>(w.removeTg_), static_cast<QWidget *>(w.tgList_)}) name(x, "glass");
     name(w.plot_, "zoom"), name(w.results_, "table|export"), name(w.name_, "name"), name(w.simulate_, "simulate"), name(w.simKind_, "simulate|example"), name(w.stop_, "stop"), name(w.clear_, "clear");
-    name(w.mass_, "mass"), name(w.blank_, "blank"), name(w.segments_, "gas"), name(w.checked_, "answers|details"), name(w.open_, "open"), name(w.save_, "save"), name(w.report_, "report"), name(w.showLeft_, "panel");
+    name(w.compFrom_, "range"), name(w.compTo_, "range"), name(w.compShift_, "shift"), name(w.useHint_, "use-hint"), name(w.mass_, "mass"), name(w.blank_, "blank"), name(w.segments_, "gas"), name(w.checked_, "answers|details"), name(w.open_, "open"), name(w.save_, "save"), name(w.report_, "report"), name(w.showLeft_, "panel");
     for (QAction *a : w.findChildren<QAction *>()) {
         const QString t = a->text();
         if (t == "Quit") name(a, "quit");

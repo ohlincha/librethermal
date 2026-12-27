@@ -4,6 +4,9 @@
 #include "gui/mainwindow.h"
 #include "gui/remote.h"
 
+#include "core/compose.h"
+#include "core/runfile.h"
+#include "core/simulate.h"
 #include <QtWidgets>
 #include <QJsonArray>
 #include <QLocalSocket>
@@ -65,8 +68,9 @@ int main(int argc, char **argv) {
             covered(e);
             const QJsonObject t = good("table");
             check(!t["rows"].toArray().isEmpty() && t["meaning"].toObject().size() == t["columns"].toArray().size(), "table " + e);
+            // only what is shown: the pages behind it have no layout yet (100 px wide)
             const auto tables = w.findChildren<QTableWidget *>();
-            for (const auto *x : tables) check(x->horizontalScrollBar()->maximum() == 0, QString("%1: a table fits its width (%2 px too wide)").arg(e).arg(x->horizontalScrollBar()->maximum()));
+            for (const auto *x : tables) if (x->isVisible()) check(x->horizontalScrollBar()->maximum() == 0, QString("%1: the table %3 fits its width (%2 px too wide)").arg(e).arg(x->horizontalScrollBar()->maximum()).arg(x->horizontalHeaderItem(0)->text()));
             check(good("answers")["answers"].toArray().size() == 2, "answers " + e);
             picture(theme + '-' + e);
         }
@@ -87,6 +91,103 @@ int main(int argc, char **argv) {
     check(good("table")["columns"].toArray().at(4) == "Mass loss (% of initial mass)", "the basis of the mass loss");
     check(setting("basis 120", "mass_percent_of") == "mass at 120 °C" && good("table")["columns"].toArray().at(4) == "Mass loss (% of mass at 120 °C)", "basis");
     picture("dark-basis");
+    {   // the page Composition: simulated polystyrene and PVC on silica
+        using namespace thermal;
+        const auto file = [&](const QString &name, const SimMixture &m, unsigned seed) {
+            Run r = simulateMixture(name, m, seed);
+            Settings st;
+            QString why;
+            const QString f = QDir(pictures).filePath(name + ".json");
+            const Analysis a = analyse(r, &st);
+            writeRunFile(f, r, st, a, &why);
+            return f;
+        };
+        SimMixture ps, pvc, eva, blend, second;
+        ps.wt[0] = 100, pvc.wt[1] = 100, eva.wt[2] = 100, blend.wt[0] = 3, blend.wt[1] = 2, blend.extraPct = 1, blend.extraC = 540, second.wt[0] = 1.4;
+        good("open " + file("blend", blend, 1));
+        good("page COMPOSITION");
+        good("reference " + file("polystyrene", ps, 2) + " Polystyrene");
+        good("reference " + file("pvc", pvc, 3) + " PVC 100%");
+        good("reference " + file("eva", eva, 5) + " EVA");
+        good("basis dry");
+        for (const QString &theme : {QStringLiteral("light"), QStringLiteral("dark")}) {
+            good("theme " + theme);
+            for (const QSize &z : {QSize(1366, 768), QSize(1536, 864)}) {
+                w.resize(z);
+                QApplication::processEvents(), QApplication::processEvents();   // the rows are fitted once the new width is laid out
+                picture(theme + "-composition-" + QString::number(z.width()));
+                for (const auto *x : w.findChildren<QTableWidget *>())
+                    check(!x->isVisible() || (x->verticalScrollBar()->maximum() == 0 && x->horizontalScrollBar()->maximum() == 0), QString("composition %1: the table %2 fits its place").arg(z.width()).arg(x->horizontalHeaderItem(0)->text()));
+            }
+        }
+        good("theme light");
+        const QJsonObject q = good("composition");
+        const QJsonObject one = q["samples"].toArray().at(0).toObject();
+        check(q["samples"].toArray().size() == 1 && one["parts"].toArray().at(1).toObject()["found"].toBool() && !one["parts"].toArray().at(2).toObject()["found"].toBool() && !one["unexplained"].toArray().isEmpty(), "composition: PVC found, EVA not, one loss not explained");
+        const QJsonObject shown = good("table");
+        check(shown["columns"].toArray().size() == 6 && shown["columns"].toArray().at(0) == "Material" && shown["meaning"].toObject().size() == 6 && shown["rows"].toArray().at(0).toArray().at(0) == "Polystyrene", "table of the page Composition");
+        good("range 200 700"), good("shift 10"), refused("range 300 310"), refused("range x");
+        good("save comp.json"), good("report comp.txt");
+        QFile report(tmp.filePath("comp.txt"));
+        check(report.open(QIODevice::ReadOnly) && report.readAll().contains("Not explained by a reference"), "the report holds the composition");
+        {
+            MainWindow again;   // the next start
+            check(again.findChildren<QTableWidget *>().size() > 0 && [&] { for (const auto *x : again.findChildren<QTableWidget *>()) if (x->rowCount() == 3 && x->item(0, 0) && x->item(0, 0)->text() == "Polystyrene") return true; return false; }(), "references are kept between starts");
+        }
+        good("reference none"), good("open comp.json"), good("page COMPOSITION");
+        const QJsonObject back = good("composition");
+        check(back["samples"].toArray().at(0).toObject()["parts"].toArray().size() == 3 && std::abs(back["samples"].toArray().at(0).toObject()["to_C"].toDouble() - 700) < 3, "saved run: references and range come back");
+        // the command-line program itself, on files
+        const auto compose = [&](const QStringList &a) {
+            QProcess p;
+            p.start(cli, QStringList{"--compose", file("blend", blend, 1), file("second", second, 4)} + a);
+            p.waitForFinished(60000);
+            code = p.exitCode();
+            return p.readAllStandardOutput();
+        };
+        const QStringList refs{"--reference", file("polystyrene", ps, 2) + "=Polystyrene", "--reference", file("pvc", pvc, 3) + "=PVC,100%"};
+        const QJsonObject j = QJsonDocument::fromJson(compose(refs + QStringList{"--basis", "dry", "--json"})).object();
+        const QJsonObject part = j["samples"].toArray().at(0).toObject()["parts"].toArray().at(0).toObject();
+        check(code == 0 && part["name"] == "Polystyrene" && std::abs(part["wt_pct"].toDouble() - 3) < 0.4 && part["ceiling_wt_pct"].toDouble() >= 3, "--compose --json: amount and ceiling");
+        const QJsonArray other = j["samples"].toArray().at(1).toObject()["parts"].toArray();
+        check(j.size() == 1 && j["samples"].toArray().size() == 2 && std::abs(other.at(0).toObject()["wt_pct"].toDouble() - 1.4) < 0.3 && !other.at(1).toObject()["found"].toBool(), "--compose --json: each file has its own composition");
+        check(compose(refs).contains("Polystyrene: ") && code == 0, "--compose as text");
+        compose({}), check(code != 0, "--compose without a reference fails");
+        good("reference none"), good("basis initial"), good("range auto"), good("shift 20");
+        // two references of the same polymer (EVA), one on silica: alike, so only what both lose together is told
+        SimMixture filled, some;
+        filled.wt[2] = 70, some.wt[2] = 4, some.wt[1] = 2;
+        good("open " + file("eva-blend", some, 6));
+        good("reference " + file("eva", eva, 5) + " EVA");
+        good("reference " + file("eva-silica", filled, 7) + " EVA+silica");
+        good("reference " + file("pvc", pvc, 3) + " PVC");
+        w.resize(1366, 768);
+        for (const QString &theme : {QStringLiteral("light"), QStringLiteral("dark")}) {
+            good("theme " + theme);
+            QApplication::processEvents(), QApplication::processEvents();
+            picture(theme + "-composition-alike-1366");
+        }
+        const QJsonArray al = good("composition")["samples"].toArray().at(0).toObject()["alike"].toArray();
+        check(al.size() == 1 && al.at(0).toObject()["sum_wt_pct_range"].toArray().size() == 2, "composition: two alike references, the sum as a range");
+        good("theme light"), good("reference none");
+    }
+    {   // gas and heating rate from the name: offered, used on request
+        QFile f(tmp.filePath("blend 10Kpermin N2.csv"));
+        if (f.open(QIODevice::WriteOnly)) {
+            f.write("Temperature (C),Mass (mg)\n");
+            for (int i = 0; i < 1200; ++i) f.write(QByteArray::number(30 + i * 0.5) + ',' + QByteArray::number(10 - 2 / (1 + std::exp(-(30 + i * 0.5 - 400) / 10))) + '\n');
+        }
+        f.close();
+        good("open " + QString("blend 10Kpermin N2.csv"));
+        const auto gas = [&] { return run("state")["segments"].toArray().at(0).toObject(); };
+        check(gas()["gas"] != "inert gas" && gas()["rate_K_per_min"].isNull(), "the name alone sets nothing");
+        covered("hint"), picture("light-hint");
+        good("use-hint");
+        check(gas()["rate_K_per_min"].toDouble() == 10 && gas()["gas"].toString().contains("nert"), "gas and rate from the name, on request");
+        refused("use-hint");
+        good("example tga-inert");
+    }
+
     good("basis initial"), refused("basis 9999");
     check(setting("smoothing 12", "dtg_smoothing_window_K").toDouble() == 12 && setting("smallest 0.5", "smallest_mass_loss_listed_percent").toDouble() == 0.5, "TGA settings");
     check(good("blank yes")["blank_subtracted"] == "Yes" && good("gas all air")["segments"].toArray().at(0).toObject().value("gas") == good("gas 1 air")["segments"].toArray().at(0).toObject().value("gas"), "blank, gas");

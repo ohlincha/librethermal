@@ -63,7 +63,7 @@ QString reportText(const Run &run, const Settings &s, const Analysis &a) {
     const bool blocked = blocks(a.findings);
     if (run.hasMass() && a.tga.ok) {
         const TgaResult &r = a.tga;
-        t << "\nTGA (segment " << r.segment + 1 << "), all mass losses and residues in % of " << num(r.refMass, 4) << (run.massPercent ? " %" : " mg")
+        t << "\nTGA (segment " << r.segment + 1 << "), all mass losses and residues in % of " << s.tga.basisName() << ", " << num(r.refMass, 4) << (run.massPercent ? " %" : " mg")
           << " at " << num(r.refT, 1) << " °C\n";
         t << "DTG: " << r.smoothing() << "; DTG noise " << QString::number(r.dtgNoise, 'g', 2) << " %/°C\n";
         if (!blocked) {

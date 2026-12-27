@@ -105,7 +105,7 @@ struct Builder {
         Answer loss{false, QStringLiteral("Mass losses"), Level::Ok, {}, {}}, temps{false, QStringLiteral("Temperatures"), Level::Ok, {}, {}};
         const Segment &g = run.segments[r.segment];
         const int count = r.steps.size();
-        const QString ref = st.refAtTemperature ? QStringLiteral("the mass at %1 °C").arg(f(st.refTemp, 0)) : QStringLiteral("the initial mass");
+        const QString ref = st.basisName();
         QVector<Cause> lossWhy, tempWhy;
 
         // a step whose DTG peak lies in the first half window of the ramp began before it
@@ -167,6 +167,16 @@ struct Builder {
             mark(Mark::Step, k, Mark::Temps, Level::Check, kUnknownEffect, "overlap",
                  onset && endset ? QStringLiteral("Onset and endset hidden under steps %1 and %2").arg(k).arg(k + 2)
                  : onset ? QStringLiteral("Onset hidden under step %1").arg(k) : QStringLiteral("Endset hidden under step %1").arg(k + 2));
+        }
+
+        // what the step hides, and what leaves at low temperature
+        for (int k = 0; k < count; ++k) {
+            const Step &s = r.steps[k];
+            QStringList at;
+            for (const Step::Inner &v : s.inner) at << QStringLiteral("%1 at %2 °C").arg(v.shoulder ? QStringLiteral("shoulder") : QStringLiteral("peak"), f(v.T, 0));
+            if (!at.isEmpty()) mark(Mark::Step, k, 0, Level::Ok, 0, "inner", QStringLiteral("More than one process: also a %1").arg(at.join(QStringLiteral(", a "))));
+            if (s.peakT < 200 && s.toT < 260 && k == 0)
+                mark(Mark::Step, k, 0, Level::Ok, 0, "volatile", s.peakT > 125 ? QStringLiteral("Volatile (solvent or crystal water?), not surface moisture") : QStringLiteral("Volatile (moisture or solvent?)"));
         }
 
         // DTG peak against the noise

@@ -31,6 +31,8 @@ The screenshot shows the simulator's TGA of calcium oxalate monohydrate in air (
   mass loss of a later hold, e.g. carbon burnt in air; the atmosphere of each segment.
 - **DSC:** peaks found per heating and cooling segment, a linear or sigmoidal baseline, onset, peak, endset and
   enthalpy (J/g); glass transitions (onset, midpoint, endset, ΔCp) in a chosen window.
+- **Composition (TGA):** how much of each of your reference materials the sample holds, in wt% with its uncertainty or a
+  limit that counts all unexplained loss, for example polymers or other reference materials.
 - **Answers:** mass losses and temperatures (TGA), heat and temperatures (DSC): can be reported, check first or do
   not report, each with its reason and remedy. The step, residue or peak concerned is marked in the table; Details has
   the figures behind it. Checked: noise, overlapping steps, drift, the effect of a missing blank, heating rate, sign,
@@ -50,6 +52,8 @@ On the command line:
     librethermal-cli --report --example        (simulated TGA)
     librethermal-cli --report --example-dsc    (simulated DSC)
     librethermal-cli --json OUT.json FILE
+    librethermal-cli --compose FILE --reference ps.csv=Polystyrene --reference pvc.csv=PVC [--json]
+                                               (how much of each reference is in it)
 
 `librethermal-cli --remote COMMAND` drives the open window: everything in it has a command, and the answers are JSON
 (`--remote help` lists them). For scripts and AI agents: [AGENTS.md](AGENTS.md).

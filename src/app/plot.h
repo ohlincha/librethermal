@@ -45,6 +45,7 @@ public:
     void setFixedLeftMargin(int px) { m_fixedLeft = px; update(); }   // > 0: plots stacked on one x axis line up
     void setReverseX(bool on) { m_reverseX = on; update(); }   // x grows to the left (XPS binding energy)
     void setRightLinear(bool on) { m_rightLinear = on; update(); }   // the right axis stays linear when y is log (Bode phase)
+    void setTopRoom(double share) { m_topRoom = share; update(); }   // free above the data, of the data's height (a legend)
     void setEqualScale(bool on);   // same units per pixel on both axes (Nyquist)
     void setMinYSpan(double span) { m_minYSpan = span; update(); }   // > 0: the left y axis spans at least this (noise stays flat)
     // a green bar along the y axis over [lo, hi] (e.g. the range a resting potential may stay in and count as stable);
@@ -121,5 +122,6 @@ private:
     bool m_bandOn = false;
     double m_bandLo = 0, m_bandHi = 0;
     QString m_bandTip;
+    double m_topRoom = 0.06;
     bool m_rightLinear = false;
 };

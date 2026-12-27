@@ -141,9 +141,9 @@ MainWindow::MainWindow() {
     lv->setContentsMargins(12, 12, 12, 12);
     lv->addWidget(section(QStringLiteral("Mode"), left_));
     modes_ = new QListWidget(left_);
-    modes_->addItems({QStringLiteral("TGA steps"), QStringLiteral("DSC peaks")});
+    modes_->addItems({QStringLiteral("TGA steps"), QStringLiteral("DSC peaks"), QStringLiteral("Composition")});
     modes_->setCurrentRow(0);
-    modes_->setFixedHeight(2 * modes_->sizeHintForRow(0) + 2 * modes_->frameWidth() + 4);
+    modes_->setFixedHeight(3 * modes_->sizeHintForRow(0) + 2 * modes_->frameWidth() + 4);
     lv->addWidget(modes_);
     lv->addSpacing(10);
     modeSettings_ = new QStackedWidget(left_);
@@ -153,7 +153,7 @@ MainWindow::MainWindow() {
         v->setContentsMargins(0, 0, 0, 0);
         v->addWidget(section(QStringLiteral("Mass in % of"), w));
         refKind_ = new QComboBox(w);
-        refKind_->addItems({QStringLiteral("Initial mass (first point)"), QStringLiteral("Mass at temperature")});
+        refKind_->addItems({QStringLiteral("Initial mass (first point)"), QStringLiteral("Mass at temperature"), QStringLiteral("Dry mass (plateau)"), QStringLiteral("Final mass")});
         v->addWidget(refKind_);
         refTemp_ = spin(w, -100, 1500, 0, 10, QStringLiteral(" °C"));
         refTemp_->setValue(120);
@@ -218,6 +218,7 @@ MainWindow::MainWindow() {
         v->addStretch(1);
         modeSettings_->addWidget(w);
     }
+    modeSettings_->addWidget(compositionSettings());
     lv->addWidget(modeSettings_, 1);
     body->addWidget(left_);
 
@@ -292,6 +293,23 @@ MainWindow::MainWindow() {
     segments_->setStyleSheet(QStringLiteral("QTableWidget::item { padding: 0 3px; }"));
     segments_->setSelectionMode(QAbstractItemView::NoSelection);
     rv->addWidget(segments_);
+    hintBox_ = new QFrame(right);
+    auto *hb = new QHBoxLayout(hintBox_);
+    hb->setContentsMargins(0, 0, 0, 0);
+    hintText_ = new QLabel(hintBox_);
+    hintText_->setWordWrap(true);
+    useHint_ = new QPushButton(QStringLiteral("Use"), hintBox_);
+    hb->addWidget(hintText_, 1), hb->addWidget(useHint_);
+    hintBox_->hide();
+    rv->addWidget(hintBox_);
+    connect(useHint_, &QPushButton::clicked, this, [this] {
+        const NameHint h = nameHint(run_);
+        const int k = mainHeating(run_);
+        if (k < 0) return;
+        if (h.gas != Atmosphere::Unknown) run_.segments[k].atmosphere = h.gas;
+        if (std::isfinite(h.rate)) run_.segments[k].rate = h.rate;
+        analyse();
+    });
     rv->addSpacing(6);
     for (int k = 0; k < 3; ++k) {
         auto *box = answerBox_[k] = new QFrame(right);
@@ -315,6 +333,10 @@ MainWindow::MainWindow() {
     setCentralWidget(root);
     status_ = new QLabel(this);
     statusBar()->addWidget(status_, 1);
+    QString why;
+    keepList_ = loadReferences(defaultReferenceFile(), &refs_, &why);
+    if (!keepList_) status_->setText(why);
+    compositionTables();
 
     // menus
     auto *file = menuBar()->addMenu(QStringLiteral("&File"));
@@ -370,8 +392,8 @@ MainWindow::MainWindow() {
 
 void MainWindow::toWidgets() {
     filling_ = true;
-    refKind_->setCurrentIndex(settings_.tga.refAtTemperature ? 1 : 0);
-    refTemp_->setValue(settings_.tga.refTemp);
+    refKind_->setCurrentIndex(settings_.tga.refAtEnd ? 3 : !settings_.tga.refAtTemperature ? 0 : std::isfinite(settings_.tga.refTemp) ? 1 : 2);
+    if (std::isfinite(settings_.tga.refTemp)) refTemp_->setValue(settings_.tga.refTemp);
     dtgWindow_->setValue(settings_.tga.dtgWindowK);
     minStep_->setValue(settings_.tga.minStepPct);
     exo_->setCurrentIndex(settings_.dsc.exoUp ? 0 : 1);
@@ -382,7 +404,7 @@ void MainWindow::toWidgets() {
                              .arg(w.segment >= 0 && w.segment < run_.segments.size() ? QString::number(w.segment + 1) : QStringLiteral("–")));
     tgList_->setVisible(tgList_->count() > 0);
     tgEmpty_->setVisible(tgList_->count() == 0);
-    refTemp_->setVisible(settings_.tga.refAtTemperature);
+    refTemp_->setVisible(refKind_->currentIndex() == 1);
     mass_->setValue(run_.sampleMass > 0 ? run_.sampleMass : 0);
     blank_->setCurrentIndex(run_.blankCorrected == Stated::Yes ? 1 : run_.blankCorrected == Stated::No ? 2 : 0);
     name_->setText(run_.name);
@@ -391,9 +413,10 @@ void MainWindow::toWidgets() {
 }
 
 void MainWindow::fromWidgets() {
-    settings_.tga.refAtTemperature = refKind_->currentIndex() == 1;
-    refTemp_->setVisible(settings_.tga.refAtTemperature);
-    settings_.tga.refTemp = refTemp_->value();
+    const int kind = refKind_->currentIndex();
+    settings_.tga.refAtTemperature = kind == 1 || kind == 2, settings_.tga.refAtEnd = kind == 3;
+    refTemp_->setVisible(kind == 1);
+    settings_.tga.refTemp = kind == 2 ? NAN : refTemp_->value();
     settings_.tga.dtgWindowK = dtgWindow_->value();
     settings_.tga.minStepPct = minStep_->value();
     settings_.dsc.exoUp = exo_->currentIndex() == 0;
@@ -420,7 +443,7 @@ void MainWindow::fillSegments() {
                                                                : QStringLiteral("%1 → %2 °C").arg(g.tStart, 0, 'f', 0).arg(g.tEnd, 0, 'f', 0);
         setRow(segments_, k, {QString::number(k + 1), prog, g.type == SegmentType::Isothermal ? QString() : f(g.rate, 1)});
         segments_->item(k, 1)->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-        segments_->setRowHeight(k, 34);
+        segments_->setRowHeight(k, 38);   // the choice of gas with its frame
         auto *c = new QComboBox(segments_);
         c->addItems({QStringLiteral("Not stated"), QStringLiteral("Inert"), QStringLiteral("Air")});
         c->setCurrentIndex(g.atmosphere == Atmosphere::Inert ? 1 : g.atmosphere == Atmosphere::Air ? 2 : 0);
@@ -433,7 +456,7 @@ void MainWindow::fillSegments() {
         });
         segments_->setCellWidget(k, 3, c);
     }
-    segments_->setFixedHeight(std::clamp<int>(run_.segments.size(), 1, 3) * 34 + 2 * segments_->frameWidth() + 2);   // more: they scroll in their own box
+    segments_->setFixedHeight(std::clamp<int>(run_.segments.size(), 1, 3) * 38 + 2 * segments_->frameWidth() + 2);   // more: they scroll in their own box
 }
 
 void MainWindow::setRun(const Run &run, const Settings &s, bool followFile) {
@@ -446,7 +469,7 @@ void MainWindow::setRun(const Run &run, const Settings &s, bool followFile) {
     tgSeg_->clear();       // a new run: the main heating segment first
     plot_->resetView();    // a new run: the whole curve
     toWidgets();
-    if (run_.hasMass()) modes_->setCurrentRow(0);
+    if (run_.hasMass()) modes_->setCurrentRow(modes_->currentRow() == 2 ? 2 : 0);
     else modes_->setCurrentRow(1);
     analyse();
 }
@@ -467,12 +490,20 @@ void MainWindow::analyse() {
 }
 
 void MainWindow::refresh() {
+    showHint();
     const bool dsc = modes_->currentRow() == 1;
+    plot_->setTopRoom(modes_->currentRow() == 2 ? 0.14 : 0.06);   // Composition: the legend above the highest peak
     results_->setRowCount(0);
     smoothing_->clear();
     updateAnswers();
     if (run_.size() == 0) {
         plot_->clear();
+        updateEnabled();
+        return;
+    }
+    const bool composition = modes_->currentRow() == 2;
+    if (composition && run_.hasMass() && !simulating_ && analysed_) {
+        showComposition();
         updateEnabled();
         return;
     }
@@ -544,7 +575,7 @@ void MainWindow::fitResults() {
     const int last = results_->columnCount() - 1, width = results_->columnWidth(last) - 24;   // the cell's padding is not in Qt's row height
     for (int k = 0; k < results_->rowCount(); ++k)
         if (const auto *it = results_->item(k, last); it && !it->text().isEmpty())
-            results_->setRowHeight(k, std::max(results_->rowHeight(k), QFontMetrics(it->font()).boundingRect(QRect(0, 0, width, 1000), Qt::TextWordWrap, it->text()).height() + 6));
+            results_->setRowHeight(k, std::max(results_->rowHeight(k), results_->fontMetrics().boundingRect(QRect(0, 0, width, 1000), Qt::TextWordWrap, it->text()).height() + 6));
     int h = results_->horizontalHeader()->height() + 2 * results_->frameWidth() + 4;
     for (int k = 0; k < results_->rowCount(); ++k) h += results_->rowHeight(k);
     const int all = split_->height() - split_->handleWidth();
@@ -557,7 +588,7 @@ void MainWindow::updateAnswers() {
     const QString link = Theme::current().accent.name();
     QVector<const Answer *> show;
     if (on)
-        for (const Answer &x : a.answers) if (x.dsc == dsc) show << &x;
+        for (const Answer &x : a.answers) if (x.dsc == dsc && modes_->currentRow() != 2) show << &x;
     for (int k = 0; k < 3; ++k) {
         answerBox_[k]->setVisible(k < show.size());
         if (k >= show.size()) continue;
@@ -631,6 +662,161 @@ void MainWindow::showDetails() {
     detailsText_->setHtml(h);
     details_->show();
     details_->raise();
+}
+
+QWidget *MainWindow::compositionSettings() {
+    auto *w = new QWidget(modeSettings_);
+    auto *v = new QVBoxLayout(w);
+    v->setContentsMargins(0, 0, 0, 0);
+    v->addWidget(section(QStringLiteral("Reference runs"), w));
+    refTable_ = new QTableWidget(0, 2, w);
+    refTable_->setHorizontalHeaderLabels({QStringLiteral("Name"), QStringLiteral("Content\n(wt%)")});
+    refTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    refTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    refTable_->verticalHeader()->hide();
+    refTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    refTable_->setToolTip(QStringLiteral("Runs of the pure polymer (100 %), or of a formulation that holds a known amount of it"));
+    v->addWidget(refTable_, 1);
+    auto *h = new QHBoxLayout;
+    addRef_ = new QPushButton(QStringLiteral("Add…"), w), removeRef_ = new QPushButton(QStringLiteral("Remove"), w);
+    h->addWidget(addRef_), h->addWidget(removeRef_);
+    v->addLayout(h);
+    connect(addRef_, &QPushButton::clicked, this, [this] {
+        for (const QString &f : QFileDialog::getOpenFileNames(this, QStringLiteral("Add runs"))) {
+            QString why;
+            if (!addReference(f, QFileInfo(f).completeBaseName(), 100, &why)) tell(QStringLiteral("Open"), why);
+        }
+    });
+    connect(removeRef_, &QPushButton::clicked, this, [this] { if (const int r = refTable_->currentRow(); r >= 0 && r < refs_.size()) refs_.removeAt(r), keepReferences(); });
+    v->addSpacing(8);
+    auto *form = new QFormLayout;
+    form->setContentsMargins(0, 0, 0, 0);
+    compFrom_ = spin(w, 0, 1500, 0, 10, QStringLiteral(" °C")), compTo_ = spin(w, 0, 1500, 0, 10, QStringLiteral(" °C"));
+    compFrom_->setSpecialValueText(QStringLiteral("Automatic")), compTo_->setSpecialValueText(QStringLiteral("Automatic"));
+    compShift_ = spin(w, 0, 100, 0, 5, QStringLiteral(" K"));
+    compShift_->setValue(compose_.maxShiftK);
+    compShift_->setToolTip(QStringLiteral("How far a reference may move beside the shift that its heating rate gives"));
+    form->addRow(QStringLiteral("From"), compFrom_);
+    form->addRow(QStringLiteral("To"), compTo_);
+    form->addRow(QStringLiteral("Largest shift"), compShift_);
+    v->addLayout(form);
+    for (auto *x : {compFrom_, compTo_, compShift_}) connect(x, &QDoubleSpinBox::valueChanged, this, [this] {
+        if (filling_) return;
+        compose_.from = compFrom_->value() > 0 ? compFrom_->value() : NAN, compose_.to = compTo_->value() > 0 ? compTo_->value() : NAN, compose_.maxShiftK = compShift_->value();
+        refresh();
+    });
+    basisNote_ = new QLabel(w);
+    basisNote_->setProperty("role", "muted");
+    basisNote_->setWordWrap(true);
+    v->addWidget(basisNote_);
+    connect(refTable_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *i) {
+        if (filling_ || i->row() >= refs_.size()) return;
+        bool ok = true;
+        const double c = i->column() ? i->text().toDouble(&ok) : 0;
+        if (!i->column() && !i->text().trimmed().isEmpty()) refs_[i->row()].name = i->text().trimmed();
+        else if (i->column() && ok && c > 0 && c <= 100) refs_[i->row()].contentPct = c;
+        keepReferences();
+    });
+    return w;
+}
+
+void MainWindow::keepReferences() {
+    QString why;
+    compositionTables();
+    refresh();
+    if (keepList_ && !saveReferences(defaultReferenceFile(), refs_, &why)) status_->setText(why);
+}
+
+Composition MainWindow::composition() const {
+    ComposeSettings s = compose_;
+    s.basis = settings_.tga;
+    return compose(run_, pick(refs_, closestReferences(refs_, run_)), s);
+}
+
+void MainWindow::showHint() {
+    const NameHint h = run_.size() && !simulating_ ? nameHint(run_) : NameHint{};
+    hintBox_->setVisible(h.any());
+    if (h.any()) hintText_->setText(h.text());
+}
+
+void MainWindow::compositionTables() {
+    const bool was = filling_;
+    filling_ = true;
+    refTable_->setRowCount(refs_.size());
+    for (int k = 0; k < refs_.size(); ++k) {
+        refTable_->setItem(k, 0, new QTableWidgetItem(refs_[k].name));
+        refTable_->setItem(k, 1, new QTableWidgetItem(QString::number(refs_[k].contentPct)));
+    }
+    compFrom_->setValue(std::isfinite(compose_.from) ? compose_.from : 0), compTo_->setValue(std::isfinite(compose_.to) ? compose_.to : 0), compShift_->setValue(compose_.maxShiftK);
+    filling_ = was;
+}
+
+bool MainWindow::addReference(const QString &path, const QString &name, double content, QString *why) {
+    Reference r;
+    Settings s;
+    if (!(isRunFile(path) ? readRunFile(path, &r.run, &s, why) : readText(path, &r.run, why))) return false;
+    r.name = name, r.contentPct = content;
+    refs_ << r;
+    keepReferences();
+    return true;
+}
+
+void MainWindow::showComposition() {
+    const Theme &t = Theme::current();
+    basisNote_->setText(QStringLiteral("wt% of the %1 (choice under TGA steps)").arg(massBasis()));
+    plot_->setLabels(QStringLiteral("Temperature (°C)"), QStringLiteral("Mass loss per kelvin (%/K)"));
+    plot_->setRightLabel(QString());
+    results_->setHorizontalHeaderLabels({QStringLiteral("Material"), QStringLiteral("Amount\n(wt%)"), QStringLiteral("Detection\nlimit\n(wt%)"), QStringLiteral("Loss\n(%)"),
+                                         QStringLiteral("Moved\nby (K)"), QString(), QString(), QStringLiteral("Before you use it")});
+    const QString meaning[] = {QStringLiteral("The reference run, or a loss that none of them explains"), QStringLiteral("wt% of the reference material ± one standard uncertainty; below: the most there can be"),
+                               QStringLiteral("Three standard uncertainties"), QStringLiteral("The mass that it loses, in % of the %1").arg(massBasis()), QStringLiteral("How far the reference was moved to fit, its heating rate counted")};
+    for (int j = 0; j < 5; ++j) results_->horizontalHeaderItem(j)->setToolTip(meaning[j]);
+    for (int j : {5, 6}) results_->setColumnHidden(j, true);   // of the other pages
+    if (refs_.isEmpty()) {
+        plot_->clear();
+        plot_->setPlaceholder(QStringLiteral("Add reference runs at the left: the pure polymers that may be in the sample."));
+        return;
+    }
+    const QVector<int> used = closestReferences(refs_, run_);
+    filling_ = true;   // of several runs of one material only the closest is used
+    for (int k = 0; k < refs_.size() && k < refTable_->rowCount(); ++k)
+        for (int j = 0; j < 2; ++j) {
+            refTable_->item(k, j)->setForeground(used.contains(k) ? t.text : t.muted);
+            refTable_->item(k, j)->setToolTip(used.contains(k) ? QString() : QStringLiteral("Not used: another run of it is closer in gas and heating rate"));
+        }
+    filling_ = false;
+    const Composition c = composition();
+    status_->setText(QString());
+    if (!c.ok) {
+        plot_->clear();
+        plot_->setPlaceholder(c.error);
+        return;
+    }
+    Plot::Series m, f;
+    m.line = f.line = true, m.markers = f.markers = false;
+    m.color = t.accent, f.color = t.second;
+    m.label = c.sample, f.label = QStringLiteral("Fit");
+    for (int i = 0; i < c.T.size(); ++i) m.pts << QPointF(c.T[i], c.measured[i]), f.pts << QPointF(c.T[i], c.fitted[i]);
+    plot_->setSeries({m, f});
+    results_->setRowCount(c.parts.size() + c.other.size());
+    int row = 0;
+    const auto add = [&](const QStringList &v, const QString &note) {
+        setRow(results_, row, v);
+        results_->setItem(row, 7, new QTableWidgetItem(note));
+        results_->item(row++, 7)->setToolTip(note);
+    };
+    for (int k = 0; k < c.parts.size(); ++k) {
+        const Amount &p = c.parts[k];
+        QString note;
+        for (const QString &r : c.remarks) if (r.contains(p.name) && !r.contains(QStringLiteral("K/min")) && note.isEmpty()) note = r;
+        if (note.isEmpty() && !p.found) note = QStringLiteral("Limit: all unexplained loss, %1–%2 °C").arg(p.fromT, 0, 'f', 0).arg(p.toT, 0, 'f', 0);
+        if (!k && !c.spans) note = QStringLiteral("A reference is missing: most of the loss is not explained.");
+        for (const Alike &x : c.alike) if (x.b == k && c.spans && note.startsWith(c.parts[x.a].name)) note = QStringLiteral("Cannot be told apart from %1: see there").arg(c.parts[x.a].name);   // the sum is told once
+        add({p.name, amountText(c, k), QString::number(p.lod, 'f', 2), QString::number(p.lossPct, 'f', 2), QString::number(std::round(p.shiftK) + 0.0, 'f', 0)}, note);
+    }
+    const QString none = QStringLiteral("–");
+    for (const Unexplained &u : c.other) add({QStringLiteral("Not explained"), none, none, QString::number(u.lossPct, 'f', 2), none}, QStringLiteral("At %1 °C; no reference loses mass like this").arg(u.T, 0, 'f', 0));
+    QTimer::singleShot(0, this, &MainWindow::fitResults);
 }
 
 void MainWindow::plotTga() {
@@ -751,6 +937,7 @@ void MainWindow::updateEnabled() {
     tgSeg_->setEnabled(has && run_.hasHeatFlow() && tgSeg_->count() > 0);
     // a mode without data is disabled
     if (auto *it = modes_->item(0)) it->setFlags(!has || run_.hasMass() ? it->flags() | Qt::ItemIsEnabled : it->flags() & ~Qt::ItemIsEnabled);
+    if (auto *it = modes_->item(2)) it->setFlags(!has || run_.hasMass() ? it->flags() | Qt::ItemIsEnabled : it->flags() & ~Qt::ItemIsEnabled);
     if (auto *it = modes_->item(1)) it->setFlags(!has || run_.hasHeatFlow() ? it->flags() | Qt::ItemIsEnabled : it->flags() & ~Qt::ItemIsEnabled);
     if (simulating_)
         status_->setText(QStringLiteral("Simulating %1: %2 °C, %3 % of the run played").arg(run_.name).arg(run_.temp.isEmpty() ? 0 : run_.temp.last(), 0, 'f', 0)
@@ -827,19 +1014,34 @@ bool MainWindow::openRun(const QString &path, QString *why) {
     Settings s;
     if (!(isRunFile(path) ? readRunFile(path, &r, &s, why) : readText(path, &r, why))) return false;
     QSettings().setValue("dir", QFileInfo(path).absolutePath());
+    compose_ = ComposeSettings{};
+    if (SavedComposition c; isRunFile(path) && readComposition(path, &c)) {
+        for (const Reference &x : c.refs) {
+            refs_.erase(std::remove_if(refs_.begin(), refs_.end(), [&](const Reference &y) { return sameReference(x, y); }), refs_.end());
+            refs_ << x;
+        }
+        compose_ = c.settings;
+    }
+    compositionTables();
     setRun(r, s, !isRunFile(path));
     return true;
 }
 
 bool MainWindow::saveRunTo(const QString &path, QString *why) {
     fromWidgets();
-    return writeRunFile(path, run_, settings_, analysis_, why);
+    QSaveFile f(path);
+    const QByteArray b = withComposition(runToJson(run_, settings_, analysis_), {modes_->currentRow() != 2 ? QVector<Reference>{} : pick(refs_, closestReferences(refs_, run_)), compose_});
+    if (f.open(QIODevice::WriteOnly) && f.write(b) == b.size() && f.commit()) return true;
+    *why = f.errorString();
+    return false;
 }
 
 bool MainWindow::saveReportTo(const QString &path, QString *why) {
     fromWidgets();
     QSaveFile fl(path);
-    if (fl.open(QIODevice::WriteOnly) && fl.write(reportText(run_, settings_, analysis_).toUtf8()) >= 0 && fl.commit()) return true;
+    QString text = reportText(run_, settings_, analysis_);
+    if (!refs_.isEmpty() && run_.hasMass() && modes_->currentRow() == 2) text += QStringLiteral("\nComposition\n") + composeText({composition()});
+    if (fl.open(QIODevice::WriteOnly) && fl.write(text.toUtf8()) >= 0 && fl.commit()) return true;
     *why = fl.errorString();
     return false;
 }
@@ -872,7 +1074,7 @@ void MainWindow::removeGlass(int r) {
 void MainWindow::tell(const QString &title, const QString &text) { QMessageBox::warning(this, title, text); }
 
 QString MainWindow::massBasis() const {
-    return settings_.tga.refAtTemperature ? QStringLiteral("mass at %1 °C").arg(settings_.tga.refTemp, 0, 'f', 0) : QStringLiteral("initial mass");
+    return settings_.tga.basisName().mid(4);
 }
 
 QStringList MainWindow::tableHeads(bool dsc) const {
@@ -894,6 +1096,7 @@ QStringList MainWindow::tableMeaning(bool dsc) const {
 }
 
 void MainWindow::setHeads(bool dsc) {
+    for (int j : {5, 6}) results_->setColumnHidden(j, false);
     results_->setHorizontalHeaderLabels(tableHeads(dsc));
     const QStringList m = tableMeaning(dsc);
     for (int j = 0; j < m.size(); ++j) results_->horizontalHeaderItem(j)->setToolTip(m[j]);

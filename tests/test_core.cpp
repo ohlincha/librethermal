@@ -1,4 +1,5 @@
 // Synthetic tests: exports written in several layouts, simulated TGA and DSC runs with known steps and peaks.
+#include "core/compose.h"
 #include "core/noise.h"
 #include "core/analysis.h"
 #include "core/runfile.h"
@@ -355,7 +356,7 @@ void testAssessment() {
     {   // all well: said, with what was checked
         const Assessment a = of(simulateTga()).assessment;
         check(says(a, "Mass losses", Level::Ok, "3 mass losses and the residue") && says(a, "Temperatures", Level::Ok, "3 steps at 10.0 K/min"), "good TGA: both answers");
-        check(a.marks.isEmpty() && a.checkedTga.startsWith(QLatin1String("Checked: DTG noise")), "good TGA: no mark");
+        check(std::all_of(a.marks.begin(), a.marks.end(), [](const Mark &m) { return m.topic == "volatile"; }) && a.checkedTga.startsWith(QLatin1String("Checked: DTG noise")), "good TGA: no mark");
         const Assessment d = of(twoPeaks()).assessment;
         check(says(d, "Heat", Level::Ok, "ΔH of 4 peaks", "", true) && says(d, "Temperatures", Level::Ok, "4 events", "", true) && d.marks.isEmpty(), "good DSC: both answers");
     }
@@ -1813,6 +1814,175 @@ void testNumbers() {
     }
 }
 
+// polystyrene and PVC on silica: amounts, a missing polymer, the basis, hints from the name, shoulders
+void testCompose() {
+    SimMixture ps, pvc, m, odd, none;
+    ps.wt[0] = 100, pvc.wt[1] = 100, m.wt[0] = 3, m.wt[1] = 2, m.rate = odd.rate = none.rate = 5;
+    odd.extraPct = 3, odd.extraC = 500, odd.extraWidth = 9;
+    const QVector<Reference> refs{{"Polystyrene", simulateMixture("Polystyrene", ps, 2)}, {"PVC", simulateMixture("PVC", pvc, 3)}};
+    const Run blend = simulateMixture("blend", m, 4);
+    const Composition q = compose(blend, refs), z = compose(simulateMixture("filler", none, 5), refs);
+    check(q.ok && z.ok, "composition: both answered");
+    near(q.parts[0].wt, 3, 0.3, "polystyrene, 5 against 10 K/min");
+    near(q.parts[1].wt, 2, 0.3, "PVC, two steps and its residue counted");
+    check(q.parts[0].found && q.parts[1].found && !z.parts[0].found && !z.parts[1].found, "found where it is, not in the filler alone");
+    check(amountText(z, 0).startsWith("below") && composeText({q, z}).contains("filler") && toJson({q, z})["samples"].toArray().size() == 2, "several samples: one composition each");
+    // a material that decomposes over twice the range of its reference: no limit below what is there
+    for (double broad : {1.5, 2.0, 2.5})
+        for (unsigned seed = 1; seed <= 6; ++seed) {
+            SimMixture wide = m;
+            wide.energyFactor = 1 / broad, wide.matrixShiftK = 6. * seed - 21;
+            const Composition w = compose(simulateMixture("wide", wide, seed), refs);
+            for (int k = 0; k < 2; ++k) check(w.ok && (w.parts[k].found || w.parts[k].ceiling > wide.wt[k]), "broader than the reference: the limit holds");
+        }
+    const Composition o = compose(simulateMixture("odd", odd, 6), refs);
+    check(o.ok && !o.spans && !o.parts[0].found && !o.parts[1].found, "a loss of another kind: limits only");
+    const Composition twice = compose(blend, {refs[0], refs[0]});
+    check(!twice.ok || !twice.alike.isEmpty(), "the same reference twice cannot be told apart");
+    if (twice.ok) for (int k = 0; k < 2; ++k) check(!twice.parts[k].found && twice.parts[k].shared && twice.parts[k].ceiling > 3 && amountText(twice, k).startsWith("0–"), "neither of the two has an amount of its own, only the sum");
+    check(!compose(blend, {}).ok, "no references: no result");
+    TgaSettings b;
+    check(setBasis("final", &b) && b.basisName() == "the final mass" && !setBasis("wet", &b), "basis words");
+    near(analyseTga(blend, b).residuePct, 100, 0.1, "final mass: 100 % at the end");
+    Run n = blend;
+    n.name = "blend dried in air - 5Kpermin N2";
+    for (Segment &g : n.segments) g.atmosphere = Atmosphere::Unknown;
+    check(nameHint(n).gas == Atmosphere::Inert && nameHint(n).gasWord == "N2" && analyseTga(n).steps[0].atmosphere == Atmosphere::Unknown, "gas offered from the name, not used");
+    SimMixture two;
+    two.wt[0] = 4, two.wt[2] = 0, two.extraPct = 2, two.extraC = 370, two.extraWidth = 10;
+    int inner = 0;
+    for (const Step &s : analyseTga(simulateMixture("two", two, 7)).steps) inner += 1 + int(s.inner.size());
+    check(inner >= 2, "a double loss is listed as such", inner);
+    for (int k : {0, 3}) {
+        SimMixture one;
+        one.wt[k] = 5;
+        for (const Step &s : analyseTga(simulateMixture("one", one, 8 + k)).steps) check(s.inner.isEmpty(), "one reaction has no shoulder", k);
+    }
+}
+
+// losses as steps {%, °C, width K} at 10 K/min; with drying: 30 to 150 °C, 30 min there, cooled, then the main heating
+struct Loss { double pct, T, w; };
+Run lossRun(const char *name, const QVector<Loss> &losses, double water = 0, bool drying = false) {
+    Run r;
+    r.name = name, r.format = "simulated", r.sampleMass = 10;
+    std::mt19937 rng(7);
+    double t = 0, wet = 1;
+    const auto put = [&](double T, double dt) {
+        double m = 100 - (drying ? water * (1 - wet) : 0);
+        for (const Loss &l : losses) m -= l.pct / (1 + std::exp(-(T - l.T) / l.w));
+        r.time << t, r.temp << T, r.mass << (m + 0.02 * (double(rng()) / 4294967296. - 0.5)) / 10;
+        t += dt;
+    };
+    if (drying) {
+        for (double T = 30; T < 150; T += 0.2) put(T, 1.2);
+        for (int i = 0; i < 900; ++i) wet *= 0.99, put(150, 2);
+        for (double T = 150; T > 60; T -= 0.4) put(T, 1.2);
+    }
+    for (double T = drying ? 60 : 30; T <= 760; T += 0.2) put(T, 1.2);
+    detectSegments(&r);
+    for (Segment &g : r.segments) g.atmosphere = Atmosphere::Inert;
+    return r;
+}
+
+void testComposeSteps() {
+    const Reference pvc{"PVC", lossRun("PVC", {{58, 290, 7}, {25, 460, 10}})}, eva{"EVA", lossRun("EVA", {{38, 350, 7}, {61, 470, 7}})};
+    {   // two steps, less sharp in the sample: the limit counts both
+        const Composition c = compose(lossRun("wide", {{5.8, 285, 17}, {2.5, 455, 25}, {3.8, 360, 17}, {6.1, 470, 17}}), {pvc, eva});
+        for (int k = 0; k < 2; ++k) {
+            check(c.ok && (c.parts[k].found || c.parts[k].ceiling >= 10), "two steps: the limit holds", c.ok ? c.parts[k].ceiling : -1);
+            check(c.ok && c.parts[k].fromT < (k ? 330 : 270) && c.parts[k].toT > 480, "two steps: the range holds both", c.ok ? c.parts[k].toT : -1);
+        }
+        const Composition alone = compose(lossRun("alone", {{5.8, 290, 7}, {2.5, 460, 10}}), {pvc});
+        check(alone.ok && alone.toT > 520 && alone.parts[0].found, "two steps alone: the fit runs over both", alone.toT);
+        if (alone.ok) near(alone.parts[0].wt, 10, 0.6, "two steps: the amount");
+        Run ends = lossRun("ends", {{5.8, 290, 7}, {2.5, 460, 10}});   // the run stops between the steps
+        const int n = int(std::lower_bound(ends.temp.begin(), ends.temp.end(), 400) - ends.temp.begin());
+        ends.time.resize(n), ends.temp.resize(n), ends.mass.resize(n), ends.segments.clear();
+        detectSegments(&ends);
+        const Composition e = compose(ends, {pvc});
+        check(e.ok && (e.parts[0].found ? std::abs(e.parts[0].wt - 10) < 1 : e.parts[0].ceiling >= 10), "the first step is enough for an amount", e.ok ? e.parts[0].wt : -1);
+    }
+    {   // a dominating polymer without a reference: what it gives to one reference is not taken from the limit of another
+        const Reference a{"A", lossRun("A", {{99, 390, 7}})}, b{"B", lossRun("B", {{99, 440, 7}})};
+        for (double at : {400., 405., 410., 415., 420.})
+            for (double w : {8., 11., 14.}) {
+                const Composition c = compose(lossRun("unknown", {{70, at, w}, {9.9, 440, 10}}), {a, b});
+                check(c.ok && (c.parts[1].found || c.parts[1].ceiling >= 10), "a dominating unknown: the limit of the other holds", c.ok ? c.parts[1].ceiling : -1);
+                if (c.ok && !c.parts[0].found && !c.parts[1].found) check(c.parts[1].ceiling > 40, "nothing found: nothing is taken from the limit", c.parts[1].ceiling);
+            }
+    }
+    {   // the loss that a reference takes only for a moment (then: a reference is missing) counts in the limit of the one like it
+        const Reference b{"B", lossRun("B", {{99, 440, 7}})}, like{"C", lossRun("C", {{99, 460, 8}})};
+        for (double w : {14., 18.})
+            for (const auto &refs : {QVector<Reference>{b, like}, QVector<Reference>{like, b}}) {
+                const Composition c = compose(lossRun("unknown beside", {{w < 16 ? 35. : 25., 550, w}, {9.9, 440, 9}}), refs);
+                for (int k = 0; k < 2; ++k) check(c.ok && !c.parts[k].found && c.parts[k].ceiling >= (refs[k].name == "B" ? 10 : 0), "a reference is missing: the limits of both alike hold", c.ok ? c.parts[k].ceiling : -1);
+            }
+    }
+    {   // alike in shape, another residue: the loss is known, the amount only as a range
+        const Reference pure{"PS", lossRun("PS", {{99.5, 455, 7}})}, filled{"PS filled", lossRun("PS filled", {{69.7, 455, 7}})};
+        for (const auto &refs : {QVector<Reference>{pure, filled}, QVector<Reference>{filled, pure}}) {
+            const Composition c = compose(lossRun("30 % filled", {{20.9, 455, 7}}), refs);
+            check(c.ok && c.alike.size() == 1, "alike with another residue: only the sum");
+            if (!c.ok || c.alike.isEmpty()) continue;
+            const Alike &x = c.alike[0];
+            near(x.lossPct, 20.9, 0.5, "their loss together");
+            check(x.lossSd < 1.5 && x.wtFrom <= 21 && x.wtFrom > 18 && x.wtTo >= 30 && x.wtTo < 34, "the range of the amount holds both ends", x.wtTo);
+            for (const Amount &p : c.parts) check(p.ceiling <= x.wtTo + 1.5, "the limits in the table fit the range", p.ceiling);
+        }
+    }
+    {   // dried first, then heated: the dry mass is that of the main heating
+        const Reference pa{"PA", lossRun("PA", {{97, 440, 8}})};
+        TgaSettings dry, at120;
+        setBasis("dry", &dry), setBasis("120", &at120);
+        const Run wet = lossRun("dried first", {{38.8, 440, 8}}, 8, true);   // 40 of the 92 that stay
+        for (double T : {110., 130., 145.}) {   // the flattest place, inside the range of the drying step
+            Run flat = wet;
+            for (int i = flat.segments[mainHeating(flat)].begin; i < flat.size(); ++i) flat.mass[i] += 1e-4 * std::abs(flat.temp[i] - T);
+            near(analyseTga(flat, dry).refMass, 9.2, 0.015, "dry mass after the drying step");
+        }
+        near(analyseTga(wet, at120).refMass, 9.2, 0.01, "mass at 120 °C: of the main heating");
+        ComposeSettings s;
+        s.basis = dry;
+        const Composition c = compose(wet, {pa}, s);
+        check(c.ok && c.parts[0].found, "dried first: found");
+        if (c.ok) near(c.parts[0].wt, 40 / 0.92, 1, "wt% of the dry mass");
+    }
+}
+
+// what a second review found: limits that could fall below what is there
+void testComposeReview() {
+    {   // 1: two alike, part of one decomposes as a shoulder beyond its reference: the limit is not cut to their fitted sum
+        const Reference a{"A", lossRun("A", {{99, 455, 7}})}, b{"B", lossRun("B", {{99, 458, 8}})};
+        const Composition c = compose(lossRun("shoulder", {{10, 455, 7}, {8, 500, 6}}), {a, b});
+        check(c.ok && (c.parts[0].found ? std::abs(c.parts[0].wt - 18) < 2 * c.parts[0].sd : c.parts[0].ceiling >= 18), "alike: the limit holds the shoulder", c.ok ? c.parts[0].ceiling : -1);
+        for (const Alike &x : c.alike)
+            if (x.sum) for (const Amount &p : c.parts) check(p.ceiling <= x.wtTo + 1e-9, "alike: the sum's range holds the limits", x.wtTo);
+    }
+    {   // 2: the range starts after the main step of a reference: no amount from the tail
+        const Reference ath{"ATH", lossRun("ATH", {{32, 280, 8}, {3, 430, 25}})}, poly{"PS", lossRun("PS", {{99, 465, 7}})};
+        ComposeSettings s;
+        s.from = 350;
+        const Composition c = compose(lossRun("late start", {{20, 465, 7}, {1, 430, 25}}), {ath, poly}, s);
+        check(!c.ok || !c.parts[0].found, "range after the main step: no amount from the tail", c.ok ? c.parts[0].wt : -1);
+    }
+    {   // 3: a sharp reference, the fit pulled to one end of its shift by a shoulder: the window reaches the other end
+        const Reference k{"K", lossRun("K", {{99, 565, 2}})};
+        const Composition c = compose(lossRun("pulled", {{3, 545, 2}, {5, 585, 12}}), {k});
+        check(c.ok && c.parts[0].toT >= 600 && c.parts[0].ceiling >= 5, "the limit window covers the whole shift range", c.ok ? c.parts[0].toT : -1);
+    }
+    {   // 4: in % without the sample mass and without a blank: the drift allowance of a small sample, and said so
+        const Reference poly{"PS", lossRun("PS", {{99, 465, 7}})};
+        Run r = lossRun("percent", {{0.2, 465, 7}, {-0.12, 470, 15}});   // a gain within what 5 mg can show without a blank
+        for (double &m : r.mass) m *= 10;
+        r.massPercent = true, r.sampleMass = NAN;
+        const Composition c = compose(r, {poly});
+        const Amount *p = c.ok ? &c.parts[0] : nullptr;
+        check(p && (p->found ? 0.2 <= p->wt + 2 * p->sd : p->ceiling >= 0.2), "no sample mass: the drift still counts", p ? p->ceiling : -1);
+        check(c.remarks.join(' ').contains("sample mass is not known"), "no sample mass: said");
+    }
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     testReaders();
@@ -1828,6 +1998,9 @@ int main(int argc, char **argv) {
     testTriosXls();
     testHoldLoss();
     testNumbers();
+    testCompose();
+    testComposeReview();
+    testComposeSteps();
     if (failures) {
         std::printf("%d failures\n", failures);
         return 1;

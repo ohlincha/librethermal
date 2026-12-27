@@ -1,5 +1,16 @@
 # Changes
 
+## 0.1.7
+
+- **Which polymer or reference material is in it, and how much:** page Composition and `librethermal-cli --compose`. The sample's mass loss per kelvin is described as a sum of your reference runs. wt% with uncertainty, or "below x"; the residue each polymer leaves is counted; losses that no reference explains are listed. "Below x" counts all unexplained loss in the material's range, so it holds for a material that decomposes less sharply than its reference.
+- A reference that loses mass in two steps (PVC, EVA) counts with both in its limit; two references alike in shape but with another residue give their loss together and a wt% range. The dry mass is read on the main heating, after a drying step.
+- A limit spans every shift the reference may take. For two alike references the upper end of their wt% range is raised to the limits in the table, never a limit lowered to it. A range that starts after a reference has begun to decompose gives no result for it. In % without the sample mass and without a blank, the limits allow for the drift of a 5 mg sample, and the page says so.
+- Reference runs are kept between starts and saved with the run; of several runs of one material the closest in gas and heating rate is used. The report holds the composition.
+- Mass in % of the initial mass, the mass at a temperature, the dry mass (plateau) or the final mass (`--basis`).
+- Shoulders and further peaks between onset and endset are told at the step, those with the most loss first chosen; a first loss above 125 °C is called volatile (solvent or crystal water?).
+- Gas and heating rate written in the file name are offered and used only on request.
+- `--compose --json`: amount, uncertainty, limit, range, unexplained losses. Several files: each gets its own composition.
+
 ## 0.1.6 (26 December 2026)
 
 DSC only; TGA results are unchanged. Enthalpies with the linear baseline (the default) are unchanged.

@@ -58,7 +58,7 @@ QByteArray runToJson(const Run &run, const Settings &s, const Analysis &a) {
     for (const Window &w : s.peakWindows) pw.append(window(w));
     for (const Window &w : s.glassWindows) gw.append(window(w));
     const QJsonObject settings{
-        {"tga", QJsonObject{{"reference", s.tga.refAtTemperature ? "temperature" : "initial"}, {"referenceTemp_C", s.tga.refTemp},
+        {"tga", QJsonObject{{"reference", s.tga.refAtEnd ? "final" : !s.tga.refAtTemperature ? "initial" : std::isfinite(s.tga.refTemp) ? "temperature" : "dry"}, {"referenceTemp_C", std::isfinite(s.tga.refTemp) ? s.tga.refTemp : 120},
                             {"dtgWindow_K", s.tga.dtgWindowK}, {"dtgOrder", s.tga.dtgOrder}, {"minStep_pct", s.tga.minStepPct},
                             {"minSampleMass_mg", s.tga.minSampleMg}, {"driftLimit_pct", s.tga.driftLimitPct}}},
         {"dsc", QJsonObject{{"exoUp", s.dsc.exoUp}, {"baseline", baselineName(s.dsc.baseline)}, {"minSampleMass_mg", s.dsc.minSampleMg},
@@ -172,8 +172,10 @@ bool runFromJson(const QByteArray &json, Run *run, Settings *s, QString *error) 
     if (run->segments.isEmpty()) detectSegments(run);
     const QJsonObject st = o["settings"].toObject(), t = st["tga"].toObject(), c = st["dsc"].toObject();
     *s = Settings{};
-    s->tga.refAtTemperature = t["reference"].toString() == "temperature";
-    s->tga.refTemp = t["referenceTemp_C"].toDouble(s->tga.refTemp);
+    const QString basis = t["reference"].toString();
+    s->tga.refAtEnd = basis == "final";
+    s->tga.refAtTemperature = basis == "temperature" || basis == "dry";
+    s->tga.refTemp = basis == "dry" ? NAN : t["referenceTemp_C"].toDouble(120);
     s->tga.dtgWindowK = t["dtgWindow_K"].toDouble(s->tga.dtgWindowK);
     s->tga.dtgOrder = t["dtgOrder"].toInt(s->tga.dtgOrder);
     s->tga.minStepPct = t["minStep_pct"].toDouble(s->tga.minStepPct);

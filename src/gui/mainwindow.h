@@ -1,5 +1,6 @@
 #pragma once
 #include "core/analysis.h"
+#include "core/references.h"
 
 #include <QMainWindow>
 #include <QTimer>
@@ -55,6 +56,13 @@ private:
     void refresh();          // plot, table, answers from analysis_
     void plotTga();
     void plotDsc();
+    void showComposition();  // table and plot of the page Composition
+    bool addReference(const QString &path, const QString &name, double content, QString *why);
+    QWidget *compositionSettings();
+    void compositionTables();
+    void keepReferences();   // the changed list: kept, shown, used
+    thermal::Composition composition() const;
+    void showHint();         // gas and heating rate as the file name has them
     void fillSegments();
     void startSimulation();
     void stopSimulation();
@@ -76,6 +84,16 @@ private:
     int played_ = 0;
     QTimer simTimer_;
 
+    QVector<thermal::Reference> refs_;   // the user's reference runs, for every sample until removed
+    QPushButton *addRef_ = nullptr, *removeRef_ = nullptr;
+    QTableWidget *refTable_ = nullptr;
+    QLabel *basisNote_ = nullptr;
+    thermal::ComposeSettings compose_;
+    bool keepList_ = true;               // false: the kept list could not be read and is not overwritten
+    QDoubleSpinBox *compFrom_ = nullptr, *compTo_ = nullptr, *compShift_ = nullptr;
+    QFrame *hintBox_ = nullptr;
+    QLabel *hintText_ = nullptr;
+    QPushButton *useHint_ = nullptr;
     QListWidget *modes_ = nullptr;
     QStackedWidget *modeSettings_ = nullptr;
     QComboBox *refKind_ = nullptr, *exo_ = nullptr, *baseline_ = nullptr, *simKind_ = nullptr, *blank_ = nullptr;

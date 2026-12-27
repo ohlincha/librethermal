@@ -74,6 +74,32 @@ QString TgaResult::smoothing() const {
     return QStringLiteral("Savitzky–Golay, order 2, %1 points (%2 K)").arg(window).arg(windowK, 0, 'f', 1);
 }
 
+QString TgaSettings::basisName() const {
+    if (refAtEnd) return QStringLiteral("the final mass");
+    if (!refAtTemperature) return QStringLiteral("the initial mass");
+    return std::isfinite(refTemp) ? QStringLiteral("the mass at %1 °C").arg(refTemp, 0, 'f', 0) : QStringLiteral("the dry mass (plateau)");
+}
+
+bool setBasis(const QString &w, TgaSettings *s) {
+    bool number = false;
+    const double T = w.toDouble(&number);
+    if (!number && w != "initial" && w != "dry" && w != "final") return false;
+    s->refAtEnd = w == "final", s->refAtTemperature = number || w == "dry", s->refTemp = number ? T : w == "dry" ? NAN : 120;
+    return true;
+}
+
+double dryPlateau(const Run &run) {
+    const int seg = run.hasMass() ? mainHeating(run) : -1;
+    if (seg < 0) return NAN;
+    const Segment &S = run.segments[seg];
+    double best = INFINITY, at = NAN;
+    for (double T = 100; T <= 250; T += 2) {
+        const double a = valueAt(run.temp, run.mass, T - 10, S.begin, S.end), b = valueAt(run.temp, run.mass, T + 10, S.begin, S.end);
+        if (std::isfinite(a) && std::isfinite(b) && std::abs(a - b) < best) best = std::abs(a - b), at = T;
+    }
+    return at;
+}
+
 TgaResult analyseTga(const Run &run, const TgaSettings &st) {
     TgaResult r;
     if (!run.hasMass()) {
@@ -90,17 +116,25 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
     const int n = run.size();
 
     // reference mass
-    if (st.refAtTemperature) {
-        for (const Segment &g : run.segments) {
+    const double refTemp = st.refAtTemperature && !std::isfinite(st.refTemp) ? dryPlateau(run) : st.refTemp;
+    if (st.refAtEnd) {   // the mean of the last 5 K, not one noisy point
+        double sum = 0;
+        int cnt = 0;
+        for (int i = S.end - 1; i >= S.begin && (cnt < 3 || run.temp[i] > run.temp[S.end - 1] - 5); --i) sum += run.mass[i], ++cnt;
+        r.refMass = sum / std::max(1, cnt), r.refT = run.temp[S.end - 1];
+    } else if (st.refAtTemperature) {
+        QVector<Segment> order = run.segments;   // the main heating first: a drying step before it starts with the wet mass
+        order.prepend(S);
+        for (const Segment &g : order) {
             if (g.type != SegmentType::Heating) continue;
-            const double m = valueAt(run.temp, run.mass, st.refTemp, g.begin, g.end);
+            const double m = valueAt(run.temp, run.mass, refTemp, g.begin, g.end);
             if (std::isfinite(m)) {
-                r.refMass = m, r.refT = st.refTemp;
+                r.refMass = m, r.refT = refTemp;
                 break;
             }
         }
         if (!std::isfinite(r.refMass)) {
-            r.error = QStringLiteral("The run does not pass %1 °C while heating: choose another reference temperature.").arg(st.refTemp);
+            r.error = QStringLiteral("The run does not pass %1 °C while heating: choose another reference temperature.").arg(refTemp);
             return r;
         }
     } else {
@@ -279,6 +313,40 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
         if (!post.valid() || post.b < s.dtgPeak * 0.5 || nextOverlaps) post = Line{r.massPct[s.to], 0};
         s.onset = crossing(pre, tangent);
         s.endset = crossing(post, tangent);
+    }
+    // further peaks and shoulders inside a step: where the DTG bends down (its second derivative over 24 K has a minimum),
+    // at least 20 K from a stronger one. One reaction bends down once; the limits are from simulated single reactions.
+    if (!r.steps.isEmpty()) {
+        const QVector<double> bend = savitzkyGolay(slice(rate, a, b), std::max(7, int(std::lround(24 / dTp)) | 1), 3, 2);
+        const int h20 = std::max(2, int(std::lround(20 / dTp)));
+        for (Step &s : r.steps) {
+            QVector<double> loses;   // within 10 K on either side, %
+            double most = 0;
+            for (int i = s.from; i <= s.to; ++i) most = std::max(most, -bend[i - a]);
+            for (int i = std::max(s.from, a + edge) + 1; i < std::min(s.to, b - edge) - 1; ++i) {
+                const double v = -bend[i - a];
+                if (v < 0.15 * most || rate[i] < std::max(8 * sigma, 0.1 * rate[s.peak]) || std::abs(run.temp[i] - s.peakT) < 20) continue;
+                if (run.temp[i] < s.onset || run.temp[i] > s.endset) continue;   // the tails
+                bool top = true, valley = false;
+                for (int j = std::max(a, i - h20); j <= std::min(b - 1, i + h20) && top; ++j) top = j == i || -bend[j - a] < v;
+                if (!top) continue;
+                // between it and the main peak the curve must bend up again
+                for (int j = std::min(i, s.peak); j <= std::max(i, s.peak); ++j) valley |= bend[j - a] > 0.05 * most;
+                if (!valley) continue;
+                double before = rate[i], after = rate[i];   // a peak of its own falls on both sides within 15 K
+                for (int j = i; j < b - edge && run.temp[j] < run.temp[i] + 15; ++j) after = std::min(after, rate[j]);
+                for (int j = i; j > a + edge && run.temp[j] > run.temp[i] - 15; --j) before = std::min(before, rate[j]);
+                s.inner << Step::Inner{run.temp[i], rate[i] / rate[s.peak], std::max(before, after) > 0.97 * rate[i]};
+                int lo = i, hi = i;
+                while (lo > a && run.temp[lo] > run.temp[i] - 10) --lo;
+                while (hi < b - 1 && run.temp[hi] < run.temp[i] + 10) ++hi;
+                loses << r.massPct[lo] - r.massPct[hi];
+            }
+            while (s.inner.size() > 3) {   // the three with the most loss
+                const int k = int(std::min_element(loses.begin(), loses.end()) - loses.begin());
+                s.inner.removeAt(k), loses.removeAt(k);
+            }
+        }
     }
     r.residuePct = r.massPct[b - 1];
     const int driftEnd = r.steps.isEmpty() ? b - 1 : r.steps.first().from;

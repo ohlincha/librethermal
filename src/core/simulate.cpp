@@ -43,6 +43,57 @@ Run simulateTga(Atmosphere atm, unsigned seed) {
     return r;
 }
 
+SimPolymer simulatedPolymer(int kind) {
+    static const SimPolymer p[] = {{"Polystyrene", 1, {{420, 220, 1.0, 1}, {}}, 1},
+                                   {"PVC", 2, {{300, 140, 1.0, 0.66}, {460, 220, 1.0, 0.34}}, 9},
+                                   {"EVA", 2, {{350, 170, 1.0, 0.2}, {470, 250, 1.0, 0.8}}, 0.5},
+                                   {"Polycarbonate", 1, {{520, 240, 1.0, 1}, {}}, 22}};
+    return p[std::clamp(kind, 0, 3)];
+}
+
+Run simulateMixture(const QString &name, const SimMixture &m, unsigned seed) {
+    Run r;
+    r.name = name;
+    r.format = QStringLiteral("simulated");
+    r.sampleMass = m.massMg;
+    std::mt19937 rng(seed);
+    const Normal noise{0, m.noisePct / 100 * m.massMg}, tNoise{0, 0.02};
+    constexpr double R = 8.314e-3;
+    double left[4][2], lnA[4][2], E[4][2];
+    for (int k = 0; k < 4; ++k)   // the order-n rate has its peak near where E beta/(R Tp²) = A exp(-E/R Tp)
+        for (int j = 0; j < 2; ++j) {
+            const SimReaction &s = simulatedPolymer(k).step[j];
+            const double Tp = s.peakC + 273.15;
+            left[k][j] = 1;
+            E[k][j] = s.energyKJ * m.energyFactor;
+            lnA[k][j] = E[k][j] > 0 ? std::log(E[k][j] * 10 / (R * Tp * Tp)) + E[k][j] / (R * Tp) : 0;   // 1/min
+        }
+    const double dt = 60 / m.rate / 5;   // s: five points per K
+    for (int i = 0;; ++i) {
+        const double T = 30 + i * 0.2;
+        if (T > 750) break;
+        double f = 100 + m.driftPct * (1 - 303.15 / (T + 273.15)) / (1 - 303.15 / 973.15);
+        for (int k = 0; k < 4; ++k) {
+            const SimPolymer p = simulatedPolymer(k);
+            const double K = T - m.matrixShiftK + 273.15;
+            for (int j = 0; j < p.steps; ++j) {
+                const SimReaction &s = p.step[j];
+                left[k][j] = std::max(0., left[k][j] - std::exp(lnA[k][j] - E[k][j] / (R * K)) * std::pow(left[k][j], s.order) * dt / 60);
+                f -= m.wt[k] * (1 - (p.residuePct + m.residueShiftPct) / 100) * s.share * (1 - left[k][j]);
+            }
+        }
+        if (T > 200) f -= m.fillerPct * std::min(1., (T - 200) / 500);
+        f -= m.waterPct * logistic(T, 90, 9) + m.extraPct * logistic(T, m.extraC, m.extraWidth);
+        r.time << i * dt;
+        r.temp << T + tNoise(rng);
+        r.mass << m.massMg * f / 100 + noise(rng);
+    }
+    r.notes << QStringLiteral("Simulated run: illustrative values, not measured data.");
+    detectSegments(&r);
+    for (Segment &g : r.segments) g.atmosphere = Atmosphere::Inert;
+    return r;
+}
+
 QVector<SimPeak> simulatedDscHeatingPeaks() { return {{156.6, 14.3}, {231.9, 30.2}}; }
 
 Run simulateDsc(unsigned seed) {

@@ -172,9 +172,9 @@ void Plot::bounds() {
         const double py = (d - c) * 0.08;
         c -= py, d += py;
     } else {
-        const double px = (b - a) * 0.04, py = (d - c) * 0.06;
+        const double px = (b - a) * 0.04, py = (d - c) * 0.06, top = (d - c) * m_topRoom;
         a -= m_logX ? 0 : px, b += m_logX ? 0 : px;
-        c -= py, d += py;
+        c -= py, d += top;
     }
     m_x0 = a;
     m_x1 = b;
@@ -209,7 +209,7 @@ void Plot::fitHeight(ViewBounds &v) const {
     }
     const double zero = m_belowShare > 0 ? 0.0 : m_baseY;
     if (!(top > zero)) return;
-    const double hi = top + 0.06 * (top - zero);
+    const double hi = top + m_topRoom * (top - zero);
     v.primary = QRectF(QPointF(v.primary.left(), bottomFor(hi)), QPointF(v.primary.right(), hi));
 }
 

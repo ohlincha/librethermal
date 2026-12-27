@@ -127,7 +127,7 @@ Findings checkTga(const Run &run, const TgaResult &r, const TgaSettings &s) {
                             .arg(k + 1).arg(deg(st.peakT)).arg(st.peakToNoise, 0, 'f', 1),
                         QStringLiteral("Use a wider DTG window, more sample, or repeat the run."));
     }
-    const QString reference = s.refAtTemperature ? QStringLiteral("the mass at %1").arg(deg(s.refTemp)) : QStringLiteral("the initial mass");
+    const QString reference = s.basisName();
     const double refMg = run.massPercent ? run.sampleMass * r.refMass / 100 : r.refMass;
     for (const HoldLoss &h : r.holds) {
         if (std::abs(h.earlyPct) >= kEarlyLossPct && h.segment == r.segment + 1)

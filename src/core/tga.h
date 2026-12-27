@@ -12,7 +12,9 @@ QVector<double> savitzkyGolay(const QVector<double> &y, int window, int order, i
 
 struct TgaSettings {
     bool refAtTemperature = false;   // mass in % of the mass at refTemp (e.g. after drying) instead of the first point
-    double refTemp = 120;            // °C, on the first heating segment
+    double refTemp = 120;            // °C, on the first heating segment; NaN: the plateau after the volatile loss (dryPlateau)
+    bool refAtEnd = false;           // mass in % of the mass at the end of the heating (goes before refAtTemperature)
+    QString basisName() const;       // "the initial mass", "the mass at 120 °C", "the dry mass (plateau)", "the final mass"
     // Savitzky–Golay window, in K of the heating segment. 10 K: on a simulated run (1 point per 1/6 K,
     // 0.015 % mass noise) 5 K left DTG noise at ~2 % of the largest peak, visibly ragged; 10 K cuts it to ~0.7 %
     // while staying well under the width of a typical decomposition step (some 30 K at 10 K/min), so peak
@@ -33,6 +35,8 @@ struct Step {
     double residuePct = NAN;         // mass left after the step
     double dtgPeak = NAN;            // %/°C (negative: mass loss)
     double peakToNoise = NAN;        // DTG peak / DTG noise
+    struct Inner { double T = NAN, share = NAN; bool shoulder = false; };   // share: of the loss rate at the main peak
+    QVector<Inner> inner;            // further peaks and shoulders of the DTG inside this step
     bool overlapsPrevious = false;   // DTG does not return to its low level between this step and the one before
     Atmosphere atmosphere = Atmosphere::Unknown;
 };
@@ -67,6 +71,11 @@ struct TgaResult {
     QVector<HoldLoss> holds;         // later isothermal segments that lose at least the smallest step
     QString smoothing() const;       // "Savitzky–Golay, order 2, 31 points (5.0 K)"
 };
+
+bool setBasis(const QString &word, TgaSettings *s);   // "initial", "dry", "final" or a temperature in °C
+
+// Where the mass changes least between 100 and 250 °C on the main heating (the plateau after water or solvent); NaN without one
+double dryPlateau(const Run &run);
 
 TgaResult analyseTga(const Run &run, const TgaSettings &s = {});
 
