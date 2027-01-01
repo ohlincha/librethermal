@@ -112,6 +112,25 @@ struct Format {
     int fields = 0, lines = 0;
 };
 
+// A data row with a value missing (an empty cell, "NaN", "-"): 1 with NaN in its place (the trailing empty cells the
+// split drops are added), -1 when it cannot be placed (whitespace-separated: the columns shift), 0 when it is no data row.
+int gappedRow(const QStringList &fields, const Format &fmt, QVector<double> *vals) {
+    static const QRegularExpression missing(QStringLiteral(R"(^(|[-+]?nan|[-+]?inf(inity)?|n/?a|#n/a|-{1,3})$)"), QRegularExpression::CaseInsensitiveOption);
+    if (fields.size() < 2 || fields.size() > fmt.fields) return 0;
+    vals->clear();
+    int numbers = 0;
+    for (const QString &f : fields) {
+        double v;
+        if (number(f, fmt.decComma, &v)) *vals << v, ++numbers;
+        else if (missing.match(f).hasMatch()) *vals << NAN;
+        else return 0;
+    }
+    if (numbers < 2) return 0;
+    if (fmt.sep == u' ' && fields.size() != fmt.fields) return -1;
+    while (vals->size() < fmt.fields) *vals << NAN;
+    return numbers == fields.size() && fields.size() == fmt.fields ? 0 : 1;
+}
+
 // the separator and decimal mark under which most lines are rows of numbers with one common number of fields
 Format guessFormat(const QStringList &lines) {
     const Format candidates[] = {{u'\t', false}, {u';', false}, {u',', false}, {u' ', false},
@@ -355,6 +374,7 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
     bool inData = false;
     QVector<double> vals;
     Atmosphere atm = Atmosphere::Unknown;
+    int shortRows = 0;   // whitespace-separated rows with a value missing: the columns cannot be placed
     for (int i = 0; i < lines.size(); ++i) {
         const QStringList fl = split(lines[i], fmt.sep);
         if (fl.size() == fmt.fields && numericFields(fl, fmt.decComma, &vals)) {
@@ -362,6 +382,10 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
             rows << vals;
             block << blockNo;
             inData = true;
+        } else if (const int g = gappedRow(fl, fmt, &vals); inData && g != 0) {
+            // a data row with an empty cell or "NaN": not the end of a block; kept with NaN where the value is missing
+            if (g > 0) rows << vals, block << blockNo;
+            else ++shortRows;
         } else {
             if (inData && !lines[i].trimmed().isEmpty()) ++blockNo, inData = false;
 
@@ -453,7 +477,7 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
         if (run->massPercent && has(bare[iMass], {"loss", "verlust"})) {
             // a cumulative loss counts up from 0: mass = 100 − loss (a signed column, going negative, is a change)
             double last = 0;
-            for (const QVector<double> &v : rows) last = v[iMass];
+            for (const QVector<double> &v : rows) if (std::isfinite(v[iMass])) last = v[iMass];
             if (last < 0) {
                 massOffset = 100;
                 run->notes << QStringLiteral("Mass loss in % given with a sign (negative = loss); 100 % added.");
@@ -468,7 +492,7 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
             // a change or loss in mg: the mass needs the sample mass from the header
             const bool loss = has(bare[iMass], {"loss", "verlust"});
             double last = 0;
-            for (const QVector<double> &v : rows) last = v[iMass];
+            for (const QVector<double> &v : rows) if (std::isfinite(v[iMass])) last = v[iMass];
             if (run->sampleMass > 0) {
                 massOffset = run->sampleMass;
                 massSign = loss && last >= 0 ? -1 : 1;
@@ -502,8 +526,16 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
     if (iDtg >= 0) run->dtgUnit = units[iDtg].isEmpty() ? QString(names[iDtg]).section(u'(', 1).remove(u')') : units[iDtg];
 
     QVector<int> segIds;
+    int gaps = shortRows;
     for (int r = 0; r < rows.size(); ++r) {
         const QVector<double> &v = rows[r];
+        bool complete = true;
+        for (int c : {iT, iTime, iMass, iHf, iSeg})
+            if (c >= 0 && !std::isfinite(v[c])) complete = false;
+        if (!complete) {
+            ++gaps;
+            continue;
+        }
         run->temp << v[iT] + tOff;
         if (iTime >= 0) run->time << v[iTime] * timeScale;
         if (iMass >= 0) run->mass << massSign * v[iMass] * massScale + massOffset;
@@ -511,6 +543,8 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
         if (iDtg >= 0) run->dtgFile << v[iDtg];
         segIds << (iSeg >= 0 ? int(v[iSeg]) : block[r]);
     }
+    if (gaps > 0) run->notes << QStringLiteral("%1 rows with a value missing left out.").arg(gaps);
+    if (run->size() < 5) return fail(QStringLiteral("No table of numbers found in %1.").arg(name));
     if (iMass >= 0 && !run->massPercent && !(run->sampleMass > 0)) {
         run->sampleMass = run->mass.first();
         run->notes << QStringLiteral("Sample mass not in the header; the first mass (%1 mg) used.").arg(run->sampleMass, 0, 'f', 3);
