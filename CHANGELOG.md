@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.1.8 (1 January 2027)
 
 - Driven from outside as LibreXRD: the socket lies in a private folder of the user, only the first window listens (a second says so
   in its status line), files are never written through links or over files that appeared meanwhile, `quit` asks while a simulation
