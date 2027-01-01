@@ -290,8 +290,15 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
             s.from = from[k], s.to = to[k], s.peak = pk[k];
             s.overlapsPrevious = ovl[k] && !r.steps.isEmpty() && r.steps.last().to == s.from;
             s.fromT = run.temp[s.from], s.toT = run.temp[s.to], s.peakT = run.temp[s.peak];
-            s.lossPct = r.massPct[s.from] - r.massPct[s.to];
-            s.residuePct = r.massPct[s.to];
+            // The loss from plateau to plateau: on a side without an overlapping neighbour, from where the rate is back at the
+            // noise (not at 2 % of the peak, which leaves out about 1 % of a step: calcium oxalate gave 12.23 / 18.99 / 29.82 %
+            // for 12.33 / 19.17 / 30.12 %), never past the valley to the next peak
+            const int nk = int(pk.size());
+            const int left = k > 0 ? valley(pk[k - 1], pk[k]) : i0, right = k + 1 < nk ? valley(pk[k], pk[k + 1]) : i1;
+            const int lossFrom = ovl[k] ? s.from : std::min(s.from, walk(s.peak, -1, left, lowR));
+            const int lossTo = k + 1 < nk && ovl[k + 1] ? s.to : std::max(s.to, walk(s.peak, +1, right, lowR));
+            s.lossPct = r.massPct[lossFrom] - r.massPct[lossTo];
+            s.residuePct = r.massPct[lossTo];
             s.dtgPeak = r.dtg[s.peak];
             s.peakToNoise = sigma > 0 ? rate[s.peak] / sigma : INFINITY;
             s.atmosphere = S.atmosphere;

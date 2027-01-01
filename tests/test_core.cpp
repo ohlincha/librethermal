@@ -1,6 +1,7 @@
 // Synthetic tests: exports written in several layouts, simulated TGA and DSC runs with known steps and peaks.
 #include "core/compose.h"
 #include "core/noise.h"
+#include "core/numeric.h"
 #include "core/analysis.h"
 #include "core/runfile.h"
 #include "core/simulate.h"
@@ -1983,6 +1984,96 @@ void testComposeReview() {
     }
 }
 
+// Calculations against published formulas and a standard compound (synthetic, noise-free where the exact value is known)
+bool kCalcPrint = false;   // true: every value printed beside the expected one
+void calc(const char *what, double program, double expected, double tol) {
+    if (kCalcPrint) std::printf("FAIL CALC %s: program %.6g, expected %.6g\n", what, program, expected);
+    near(program, expected, tol, what);
+}
+void testCalcCheck() {
+    // Savitzky and Golay (1964), 5 points, quadratic: smoothing (-3, 12, 17, 12, -3)/35, first derivative (-2, -1, 0, 1, 2)/10
+    QVector<double> imp(21, 0.0);
+    imp[10] = 1;
+    const QVector<double> s0 = savitzkyGolay(imp, 5, 2, 0), s1 = savitzkyGolay(imp, 5, 2, 1);
+    calc("SG smoothing weight 0", s0[10], 17. / 35, 1e-12);
+    calc("SG smoothing weight 1", s0[11], 12. / 35, 1e-12);
+    calc("SG smoothing weight 2", s0[12], -3. / 35, 1e-12);
+    calc("SG derivative weight -1", s1[11], -1. / 10, 1e-12);
+    calc("SG derivative weight -2", s1[12], -2. / 10, 1e-12);
+
+    // calcium oxalate monohydrate, noise-free logistic steps: losses 12.33, 19.17, 30.12 %, CaO 38.38 %
+    {
+        const double L[] = {12.33, 19.17, 30.12}, C[] = {170, 500, 760}, W[] = {5, 8, 14};
+        Run r;
+        r.sampleMass = 10;
+        for (double t = 0; t <= 6000; t += 1) {
+            const double T = 30 + t / 6;
+            double f = 1;
+            for (int k = 0; k < 3; ++k) f -= L[k] / 100 * logistic(T, C[k], W[k]);
+            r.time << t, r.temp << T, r.mass << 10 * f;
+        }
+        detectSegments(&r);
+        const TgaResult g = analyseTga(r);
+        check(g.ok && g.steps.size() == 3, "oxalate: three steps", g.steps.size());
+        for (int k = 0; k < std::min<int>(3, g.steps.size()); ++k) {
+            calc("oxalate loss, plateau to plateau", g.steps[k].lossPct, L[k], 0.002 * L[k]);
+            calc("oxalate onset (logistic: c - 2w)", g.steps[k].onset, C[k] - 2 * W[k], 1);
+            calc("oxalate endset (c + 2w)", g.steps[k].endset, C[k] + 2 * W[k], 1);
+            calc("oxalate DTG peak T", g.steps[k].peakT, C[k], 0.5);
+            // the 10 K Savitzky–Golay window lowers the peak of a narrow step: -0.587 for -0.617 %/K at w = 5 K (5 %)
+            calc("oxalate DTG peak (-L/4w)", g.steps[k].dtgPeak, -L[k] / (4 * W[k]), 0.06 * L[k] / (4 * W[k]));
+        }
+        calc("oxalate residue", g.residuePct, 100 - 12.33 - 19.17 - 30.12, 0.05);
+    }
+    {   // the program's simulated run, with noise
+        const TgaResult g = analyseTga(simulateTga(Atmosphere::Inert));
+        const double L[] = {12.33, 19.17, 30.12};
+        for (int k = 0; k < std::min<int>(3, g.steps.size()); ++k) calc("simulated oxalate loss", g.steps[k].lossPct, L[k], 0.01 * L[k]);
+        calc("simulated oxalate residue", g.residuePct, 38.38, 0.05);
+    }
+    {   // DTG noise: white mass noise sigma (%), 2h+1 points dT apart: sigma / sqrt(sum u^2) / dT
+        std::mt19937 rng(7);
+        std::normal_distribution<double> nd(0, 0.01);
+        Run r;
+        for (double t = 0; t <= 6000; t += 1) r.time << t, r.temp << 30 + t / 6, r.mass << 10 * (1 + nd(rng) / 100);
+        detectSegments(&r);
+        const TgaResult g = analyseTga(r);
+        const int h = g.window / 2;
+        double su = 0;
+        for (int u = -h; u <= h; ++u) su += double(u) * u;
+        const double expect = 0.01 / std::sqrt(su) / (1. / 6);
+        QVector<double> d;
+        for (int i = 200; i < r.size() - 200; ++i) d << g.dtg[i];
+        calc("DTG noise (formula)", g.dtgNoise, expect, 0.1 * expect);
+        calc("DTG noise (scatter of the DTG)", robustSigma(d), expect, 0.1 * expect);
+    }
+    {   // DSC: a metal-like peak, indium 28.62 J/g, onset 156.6 °C (straight rise, exponential decay)
+        const double beta = 10.0 / 60, on = 156.6, rise = 1.0, top = on + rise, tau = 0.4, high = 28.62 / (rise / 2 + tau) * beta;
+        Curve c;
+        c.dt = 0.2, c.from = 120, c.to = 190;
+        c.flow = [=](double x) { return 0.05 + (x < on ? 0 : x < top ? high * (x - on) / rise : high * std::exp(-(x - top) / tau)); };
+        const DscPeak p = analysePeak(curveRun(c), Window{0, 150, 165}, endoUp(BaselineKind::Linear));
+        calc("indium enthalpy J/g", p.enthalpy, 28.62, 0.1);
+        calc("indium onset", p.onset, on, 0.05);
+        Run m = curveRun(c);   // the same in mW on a 5 mg sample: mW / mg = W/g
+        m.heatFlowPerGram = false, m.sampleMass = 5;
+        for (double &v : m.heatFlow) v *= 5;
+        calc("indium enthalpy from mW and mg", analysePeak(m, Window{0, 150, 165}, endoUp(BaselineKind::Linear)).enthalpy, 28.62, 0.1);
+    }
+    {   // glass transition: dCp 0.30 J/(g K) at 100 °C, 10 K/min, sloped lines; midpoint (half step height) at 100 °C;
+        // an erf step of sigma 2 K: the tangent at the inflection meets the lines sqrt(2 pi) sigma / 2 = 2.51 K from it
+        const double beta = 10.0 / 60;
+        Curve c;
+        c.from = 40, c.to = 160, c.dt = 0.5;
+        c.flow = [=](double x) { return beta * (1.2 + 0.002 * (x - 100) + 0.3 * area(x, 100, 2)); };
+        const GlassTransition t = analyseGlass(curveRun(c), Window{0, 70, 130}, endoUp(BaselineKind::Linear));
+        calc("Tg midpoint", t.midpoint, 100, 0.2);
+        calc("dCp J/(g K)", t.deltaCp, 0.3, 0.006);
+        calc("Tg onset", t.onset, 100 - std::sqrt(2 * kPi), 0.3);
+        calc("Tg endset", t.endset, 100 + std::sqrt(2 * kPi), 0.3);
+    }
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     testReaders();
@@ -2001,6 +2092,7 @@ int main(int argc, char **argv) {
     testCompose();
     testComposeReview();
     testComposeSteps();
+    testCalcCheck();
     if (failures) {
         std::printf("%d failures\n", failures);
         return 1;
