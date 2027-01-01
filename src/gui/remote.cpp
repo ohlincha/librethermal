@@ -18,6 +18,9 @@
 #include <cstring>
 #include <limits>
 #ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <fcntl.h>
@@ -386,7 +389,7 @@ Remote::Remote(MainWindow *w) : QObject(w), w_(w) {
         if (running()) w_->stopSimulation();
         if (auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget())) d->reject();   // Help or About: nothing is lost
         quitting_ = true, quitWhy_.clear();
-        QTimer::singleShot(100, w_, [this] {
+        QTimer::singleShot(100, this, [this] {
             quitting_ = false;
             if (QApplication::activeModalWidget() || busy()) { quitWhy_ = u("Not closed: a dialog was open."); return; }
             if (!w_->close()) { quitWhy_ = u("Not closed."); return; }
@@ -616,7 +619,7 @@ void Remote::read(QLocalSocket *s) {
         const QJsonObject o = handle(q);
         if (there) send(s, o);
     }
-    if (there && timer && answered && !waitsOn(s)) timer->start(kWaitMs);   // the next command in time
+    if (there && timer && answered && depth_ == 0 && !waitsOn(s)) timer->start(kWaitMs);   // the next command in time
 }
 bool Remote::waitsOn(const QLocalSocket *s) const {
     for (const Waiting &x : waiting_) if (x.socket == s) return true;

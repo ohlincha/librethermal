@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalSocket>
+#include <cmath>
 #include <cstdio>
 
 #include "gui/remotename.h"
@@ -27,8 +28,12 @@ inline int thermalRemote(const QStringList &args) {
     s.write(QJsonDocument(q).toJson(QJsonDocument::Compact) + '\n');
     QElapsedTimer t;
     t.start();
-    const bool wait = args.value(0) == QLatin1String("wait");   // wait SECONDS: the window answers when the work is done, or after SECONDS
-    const qint64 most = wait ? qint64(1000 * (args.size() > 1 ? args[1].toDouble() : 600)) + 30000 : 300000;
+    // wait SECONDS: the window answers when the work is done, or after SECONDS (read as the window reads it: any case, a decimal comma)
+    const bool wait = args.value(0).compare(QLatin1String("wait"), Qt::CaseInsensitive) == 0;
+    bool number = false;
+    double secs = args.size() > 1 ? QString(args[1]).replace(QLatin1Char(','), QLatin1Char('.')).toDouble(&number) : 600;
+    if (args.size() > 1 && (!number || !std::isfinite(secs) || secs < 0 || secs > 86400)) secs = 0;   // refused by the window at once
+    const qint64 most = wait ? qint64(1000 * secs) + 30000 : 300000;
     while (!s.canReadLine() && t.elapsed() < most && s.state() == QLocalSocket::ConnectedState) s.waitForReadyRead(1000);
     const QJsonObject a = QJsonDocument::fromJson(s.readLine()).object();
     if (a.isEmpty()) { std::fprintf(stderr, "The window gave no answer.\n"); return 2; }
