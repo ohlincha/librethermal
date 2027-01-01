@@ -378,7 +378,9 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
     *run = Run{};
     run->name = name;
     run->format = QStringLiteral("text");
-    const QStringList lines = decode(bytes).split(QRegularExpression(QStringLiteral("\r\n|\r|\n")));
+    const QString text = decode(bytes);
+    if (isTaQSeriesText(text)) return readTaQSeriesText(text, name, run, error);
+    const QStringList lines = text.split(QRegularExpression(QStringLiteral("\r\n|\r|\n")));
     const Format fmt = guessFormat(lines);
     auto fail = [&](const QString &why) {
         if (error) *error = why;

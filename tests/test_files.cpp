@@ -210,7 +210,7 @@ int main(int argc, char **argv) {
     testEncodings();
     testUnits();
     testTemperatureDifference();
-    // testTaTextExport();
+    testTaTextExport();
     testRoundTrip();
     if (failures) {
         std::printf("%d failures\n", failures);
