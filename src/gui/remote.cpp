@@ -29,6 +29,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#ifndef Q_OS_WIN
+namespace {
+// the umask, read once when the program starts (before any thread): changing it later, even for a moment, would affect
+// files other threads create meanwhile
+const mode_t kUmask = [] { const mode_t m = ::umask(0); ::umask(m); return m; }();
+}
+#endif
 
 namespace {
 // a Mac shows no title on a message box and forgets it: kept as a property, too
@@ -133,8 +140,9 @@ bool Remote::place(const QString &f, bool replace, const QByteArray &data, QStri
     mode_t mode = 0;
     struct stat old;
     if (replace && ::lstat(to.constData(), &old) == 0 && S_ISREG(old.st_mode)) mode = old.st_mode & 07777;
-    else { const mode_t mask = ::umask(0); ::umask(mask); mode = 0666 & ~mask; }
-    const bool written = writeAll(fd, data) && ::fchmod(fd, mode) == 0;
+    else mode = 0666 & ~kUmask;
+    // a drive without POSIX modes (FAT, exFAT, some network drives) refuses fchmod: the file is written all the same
+    const bool written = writeAll(fd, data) && (::fchmod(fd, mode) == 0 || errno == EPERM || errno == EOPNOTSUPP || errno == ENOTSUP || errno == ENOSYS);
     ::close(fd);
     bool done = false;
     int err = 0;
