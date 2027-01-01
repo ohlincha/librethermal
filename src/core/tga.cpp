@@ -229,7 +229,7 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
         }
         int i0 = walk(i, -1, a + edge, lowR);
         i0 = std::max(a, i0 - (i0 > a + edge ? 0 : 1));
-        if (!r.steps.isEmpty() && i0 < r.steps.last().to) i0 = r.steps.last().to;
+        if (!r.steps.isEmpty() && i0 < r.steps.last().edgeTo) i0 = r.steps.last().edgeTo;
         const int i1 = std::min(walk(i, +1, hi - 1, lowR), b - 1);
         i = std::max(i + 1, i1 + 1);
         // peaks in [i0, i1]
@@ -298,9 +298,9 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
         for (int k = 0; k < pk.size(); ++k) {
             Step s;
             s.segment = seg;
-            s.from = from[k], s.to = to[k], s.peak = pk[k];
-            s.overlapsPrevious = ovl[k] && !r.steps.isEmpty() && r.steps.last().to == s.from;
-            s.fromT = run.temp[s.from], s.toT = run.temp[s.to], s.peakT = run.temp[s.peak];
+            s.edgeFrom = from[k], s.edgeTo = to[k], s.peak = pk[k];
+            s.overlapsPrevious = ovl[k] && !r.steps.isEmpty() && r.steps.last().edgeTo == s.edgeFrom;
+            s.edgeFromT = run.temp[s.edgeFrom], s.edgeToT = run.temp[s.edgeTo], s.peakT = run.temp[s.peak];
             const auto [lossFrom, lossTo] = lossRange(k);
             s.lossFrom = lossFrom, s.lossTo = lossTo;
             s.lossFromT = run.temp[lossFrom], s.lossToT = run.temp[lossTo];
@@ -317,14 +317,14 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
     for (int k = 0; k < r.steps.size(); ++k) {
         Step &s = r.steps[k];
         const Line tangent{r.massPct[s.peak] - s.dtgPeak * s.peakT, s.dtgPeak};
-        const int prevTo = k > 0 ? r.steps[k - 1].to : a;
-        const int nextFrom = k + 1 < r.steps.size() ? r.steps[k + 1].from : b - 1;
+        const int prevTo = k > 0 ? r.steps[k - 1].edgeTo : a;
+        const int nextFrom = k + 1 < r.steps.size() ? r.steps[k + 1].edgeFrom : b - 1;
         Line pre, post;
-        if (s.from - std::max(prevTo, s.from - wK10) >= 3) pre = fitLine(run.temp, r.massPct, std::max(prevTo, s.from - wK10), s.from + 1);
-        if (!pre.valid() || pre.b < s.dtgPeak * 0.5 || s.overlapsPrevious) pre = Line{r.massPct[s.from], 0};
-        if (std::min(nextFrom, s.to + wK10) - s.to >= 3) post = fitLine(run.temp, r.massPct, s.to, std::min(nextFrom, s.to + wK10) + 1);
+        if (s.edgeFrom - std::max(prevTo, s.edgeFrom - wK10) >= 3) pre = fitLine(run.temp, r.massPct, std::max(prevTo, s.edgeFrom - wK10), s.edgeFrom + 1);
+        if (!pre.valid() || pre.b < s.dtgPeak * 0.5 || s.overlapsPrevious) pre = Line{r.massPct[s.edgeFrom], 0};
+        if (std::min(nextFrom, s.edgeTo + wK10) - s.edgeTo >= 3) post = fitLine(run.temp, r.massPct, s.edgeTo, std::min(nextFrom, s.edgeTo + wK10) + 1);
         const bool nextOverlaps = k + 1 < r.steps.size() && r.steps[k + 1].overlapsPrevious;
-        if (!post.valid() || post.b < s.dtgPeak * 0.5 || nextOverlaps) post = Line{r.massPct[s.to], 0};
+        if (!post.valid() || post.b < s.dtgPeak * 0.5 || nextOverlaps) post = Line{r.massPct[s.edgeTo], 0};
         s.onset = crossing(pre, tangent);
         s.endset = crossing(post, tangent);
     }
@@ -336,8 +336,8 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
         for (Step &s : r.steps) {
             QVector<double> loses;   // within 10 K on either side, %
             double most = 0;
-            for (int i = s.from; i <= s.to; ++i) most = std::max(most, -bend[i - a]);
-            for (int i = std::max(s.from, a + edge) + 1; i < std::min(s.to, b - edge) - 1; ++i) {
+            for (int i = s.edgeFrom; i <= s.edgeTo; ++i) most = std::max(most, -bend[i - a]);
+            for (int i = std::max(s.edgeFrom, a + edge) + 1; i < std::min(s.edgeTo, b - edge) - 1; ++i) {
                 const double v = -bend[i - a];
                 if (v < 0.15 * most || rate[i] < std::max(8 * sigma, 0.1 * rate[s.peak]) || std::abs(run.temp[i] - s.peakT) < 20) continue;
                 if (run.temp[i] < s.onset || run.temp[i] > s.endset) continue;   // the tails

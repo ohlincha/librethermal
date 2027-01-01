@@ -129,7 +129,7 @@ struct Builder {
             if (k < count && r.steps[k].overlapsPrevious) {
                 const Step &p = r.steps[k - 1], &s = r.steps[k];
                 const bool crossed = !(s.onset > p.endset);
-                const double between = crossed ? NAN : std::abs(r.dtg[s.from]) * (s.onset - p.endset);
+                const double between = crossed ? NAN : std::abs(r.dtg[s.edgeFrom]) * (s.onset - p.endset);
                 bool pair = false;
                 for (int j : {k - 1, k})
                     if (!std::isfinite(between) || matters(between, r.steps[j].lossPct)) {
@@ -143,7 +143,7 @@ struct Builder {
                     tempWhy << Cause{kUnknownEffect, QStringLiteral("Steps %1 and %2 run into each other, so the endset of step %1 and the onset of step %2 are uncertain.").arg(k).arg(k + 1),
                                      QStringLiteral("Use only their DTG peaks.")};
                 }
-                overlapRows << QVector<Cell>{c(QStringLiteral("%1 and %2").arg(k).arg(k + 1)), n(f(s.fromT, 0)), n(crossed ? QStringLiteral("not separate") : f(between, 2), pair ? Level::Check : Level::Ok),
+                overlapRows << QVector<Cell>{c(QStringLiteral("%1 and %2").arg(k).arg(k + 1)), n(f(s.lossFromT, 0)), n(crossed ? QStringLiteral("not separate") : f(between, 2), pair ? Level::Check : Level::Ok),
                                              n(f(p.lossPct, 2)), n(f(s.lossPct, 2)), n(f(p.lossPct + s.lossPct, 2))};
                 if (pair) continue;
             }
@@ -175,7 +175,7 @@ struct Builder {
             QStringList at;
             for (const Step::Inner &v : s.inner) at << QStringLiteral("%1 at %2 °C").arg(v.shoulder ? QStringLiteral("shoulder") : QStringLiteral("peak"), f(v.T, 0));
             if (!at.isEmpty()) mark(Mark::Step, k, 0, Level::Ok, 0, "inner", QStringLiteral("More than one process: also a %1").arg(at.join(QStringLiteral(", a "))));
-            if (s.peakT < 200 && s.toT < 260 && k == 0)
+            if (s.peakT < 200 && s.edgeToT < 260 && k == 0)
                 mark(Mark::Step, k, 0, Level::Ok, 0, "volatile", s.peakT > 125 ? QStringLiteral("Volatile (solvent or crystal water?), not surface moisture") : QStringLiteral("Volatile (moisture or solvent?)"));
         }
 
@@ -291,7 +291,7 @@ struct Builder {
         QVector<QVector<Cell>> stepRows;
         for (int k = 0; k < count; ++k) {
             const Step &s = r.steps[k];
-            const double here = rateBetween(run, rates, r.segment, std::isfinite(s.onset) ? s.onset : s.fromT, std::isfinite(s.endset) ? s.endset : s.toT);
+            const double here = rateBetween(run, rates, r.segment, std::isfinite(s.onset) ? s.onset : s.edgeFromT, std::isfinite(s.endset) ? s.endset : s.edgeToT);
             const bool off = rateOff(here, g.rate);
             if (off) {
                 mark(Mark::Step, k, Mark::Temps, Level::Check, share(here - g.rate, g.rate), "rate", QStringLiteral("Temperatures are for %1 K/min").arg(f(here, 1)));

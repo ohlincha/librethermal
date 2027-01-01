@@ -119,7 +119,7 @@ Findings checkTga(const Run &run, const TgaResult &r, const TgaSettings &s) {
         if (st.overlapsPrevious && k > 0)
             out << make("overlap", Finding::Warning,
                         QStringLiteral("Steps %1 and %2 overlap (DTG does not return to its low level between them): the mass loss is split at the DTG minimum, %3.")
-                            .arg(k).arg(k + 1).arg(deg(st.fromT)),
+                            .arg(k).arg(k + 1).arg(deg(st.lossFromT)),
                         QStringLiteral("Use a slower heating rate or a smaller sample to separate them, or report the combined loss."));
         if (st.peakToNoise < kMinPeakToNoise)
             out << make("noise", Finding::Warning,
