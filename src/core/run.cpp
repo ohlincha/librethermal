@@ -215,7 +215,7 @@ QString unitCode(QString u) {
         if (a == QStringLiteral("uv") && b == QStringLiteral("mg")) return QStringLiteral("uV");
         return u;
     }
-    if (u.endsWith(u'.')) u.chop(1);   // "min.", "sec."
+    if (QStringList{"min.", "mins.", "sec.", "secs.", "hr.", "hrs."}.contains(u)) u.chop(1);   // abbreviated time units only
     if (u == QStringLiteral("°c") || u == QStringLiteral("c") || u == QStringLiteral("°")) return QStringLiteral("C");
     if (u == QStringLiteral("k") || u == QStringLiteral("kelvin")) return QStringLiteral("K");
     if (u == QStringLiteral("°f") || u == QStringLiteral("fahrenheit")) return QStringLiteral("F");
@@ -258,11 +258,6 @@ Role roleOf(const QString &name, const QString &unit) {
     static const QRegularExpression rateName(QStringLiteral(R"(\brate\b|heizrate)"));
     if (unit == QStringLiteral("rate") || rateName.match(name).hasMatch()) return Role::Rate;
     if (unit == QStringLiteral("dtg") || has(name, {"dtg", "deriv", "d(", "dm/dt", "dtga"})) return Role::Dtg;
-    // a temperature difference (SDT, DTA: "Temperature Difference (°C/mg)") is not the temperature
-    // (a DTA signal "Temperature Difference (uV)" keeps its heat-flow role: only temperature units, or none, count here)
-    const bool tempLike = unit == QStringLiteral("C") || unit == QStringLiteral("K") || unit == QStringLiteral("F") ||
-                          (unit.isEmpty() && has(name, {"temp"}));
-    if (tempLike && isDifference(name)) return Role::None;
     if (unit == QStringLiteral("C") || unit == QStringLiteral("K") || unit == QStringLiteral("F")) return Role::Temp;
     if (unit == QStringLiteral("s") || unit == QStringLiteral("min") || unit == QStringLiteral("h") || unit == QStringLiteral("ms"))
         return Role::Time;
@@ -446,17 +441,21 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
         raw[c] = u;
         code[c] = unitCode(u);
         role[c] = roleOf(bare[c], code[c]);
-        // "Temperature (Difference) (°C)": the qualifier in brackets is not in the bare name
-        if (role[c] == Role::Temp && isDifference(names[c].toLower())) role[c] = Role::None;
-        // °F or written-out kelvin make a temperature column only under a temperature name ("Ambient (°F)" is none)
-        if (role[c] == Role::Temp && !has(bare[c], {"temp"}) &&
-            (code[c] == QStringLiteral("F") || QStringList{"kelvin", "fahrenheit"}.contains(u.toLower().remove(u' '))))
-            role[c] = roleOf(bare[c], {});   // the name decides, as when 0.1.9 did not know the unit
-        // a time unit written out ("hr", "mins", "min.") makes a time column only under a time name ("Hold Duration (hr)" is none)
-        if (role[c] == Role::Time && !has(bare[c], {"time", "zeit"}) && bare[c] != QStringLiteral("t")) {
+        // a unit 0.1.9 did not know (°F, "kelvin", "hr", "mins", "min." ...) gives its role only under a matching name
+        // ("Ambient (°F)", "Hold Duration (hr)" are none of them); otherwise the name decides, as in 0.1.9
+        {
+            static const QStringList newSpelling{"°f", "f", "degf", "fahrenheit", "kelvin", "secs", "second", "seconds", "mins", "minute",
+                                                 "minutes", "hr", "hrs", "hour", "hours", "min.", "mins.", "sec.", "secs.", "hr.", "hrs."};
             const QString u0 = u.toLower().remove(u' ');
-            if (!QStringList{"s", "sec", "min", "h", "ms"}.contains(u0)) role[c] = roleOf(bare[c], {});   // the name decides, as in 0.1.9
+            if (newSpelling.contains(u0) || code[c] == QStringLiteral("F")) {
+                const bool named = (role[c] == Role::Temp && has(bare[c], {"temp"})) ||
+                                   (role[c] == Role::Time && (has(bare[c], {"time", "zeit"}) || bare[c] == QStringLiteral("t")));
+                if (!named) role[c] = roleOf(bare[c], {});
+            }
         }
+        // a temperature difference (SDT, DTA: "Temperature Difference (°C/mg)", "Temperature (Difference) (°C)", "DeltaT") is not
+        // the temperature; only a column that would be the temperature is looked at (a DTA signal in µV keeps its role)
+        if (role[c] == Role::Temp && isDifference(names[c].toLower())) role[c] = Role::None;
         switch (role[c]) {
         case Role::Temp:
             if (iT < 0 || tempPreference(bare[c]) > tempPreference(bare[iT])) iT = c;

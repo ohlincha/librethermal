@@ -182,6 +182,22 @@ void testColumns() {
         check(readTextData(f, "dsc", &r, &err) && r.size() == kPoints, "\"Differential\" in the temperature name: read", r.size(), kPoints);
         if (r.size() == kPoints) near(r.temp[100], tempAt(100), 1e-9, "Differential: temperature");
     }
+    {   // brackets 0.1.9 did not know as units leave the column to its name: "(c.)", "(kelvin.)", a weight difference in °F
+        for (const char *h : {"Temperature (°C),Weight (c.)", "Temperature (°C),Weight (kelvin.)", "Temperature (°C),Weight Difference (°F)"}) {
+            const QByteArray f = csvOxalate(h, [](int i) { return num(tempAt(i), 2) + "," + num(oxalateMg(tempAt(i)), 5); });
+            Run r;
+            QString err;
+            check(readTextData(f, "odd", &r, &err) && r.mass.size() == kPoints, h, r.mass.size(), kPoints);
+            if (r.size() == kPoints) near(r.temp[100], tempAt(100), 1e-9, h);
+        }
+        // a difference with a written-out time unit is still not the temperature
+        const QByteArray f = csvOxalate("Temperature (Difference) (min.),Temperature (°C),Weight (mg)",
+                                        [](int i) { return "0.1," + num(tempAt(i), 2) + "," + num(oxalateMg(tempAt(i)), 5); });
+        Run r;
+        QString err;
+        check(readTextData(f, "diffmin", &r, &err) && r.size() == kPoints, "difference (min.): read", r.size(), kPoints);
+        if (r.size() == kPoints) near(r.temp[100], tempAt(100), 1e-9, "difference (min.) is not the temperature");
+    }
     {   // a DTA signal named "Temperature Difference" in µV stays the signal; a mass column whose only bracket is "(min.)"
         const QByteArray f = csvOxalate("Temperature (°C),Temperature Difference (uV)",
                                         [](int i) { return num(tempAt(i), 2) + "," + num(0.1 * i, 2); });
