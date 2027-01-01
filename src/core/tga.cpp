@@ -266,13 +266,24 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
             to[k] = walk(pk[k], +1, right, lv);
             if (k > 0 && !separated(pk[k - 1], pk[k])) ovl[k] = true, from[k] = left, to[k - 1] = left;
         }
+        // The loss from plateau to plateau: on a side without an overlapping neighbour, from where the rate is back at the
+        // noise (not at 2 % of the peak, which leaves out about 1 % of a step: calcium oxalate gave 12.23 / 18.99 / 29.82 %
+        // for 12.33 / 19.17 / 30.12 %), never past the valley to the next peak
+        auto lossRange = [&](int k) {
+            const int nk = int(pk.size());
+            const int left = k > 0 ? valley(pk[k - 1], pk[k]) : i0, right = k + 1 < nk ? valley(pk[k], pk[k + 1]) : i1;
+            const int lf = ovl[k] ? from[k] : std::min(from[k], walk(pk[k], -1, left, lowR));
+            const int lt = k + 1 < nk && ovl[k + 1] ? to[k] : std::max(to[k], walk(pk[k], +1, right, lowR));
+            return std::pair<int, int>{lf, lt};
+        };
         // a part smaller than the smallest step joins the overlapping neighbour it is less separated from
         while (true) {
             int k = -1;
             double least = st.minStepPct;
             for (int j = 0; j < pk.size(); ++j) {
                 const bool hasN = ovl[j] || (j + 1 < pk.size() && ovl[j + 1]);
-                const double loss = r.massPct[from[j]] - r.massPct[to[j]];
+                const auto [lf, lt] = lossRange(j);
+                const double loss = r.massPct[lf] - r.massPct[lt];
                 if (hasN && loss < least) least = loss, k = j;
             }
             if (k < 0) break;
@@ -290,13 +301,9 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
             s.from = from[k], s.to = to[k], s.peak = pk[k];
             s.overlapsPrevious = ovl[k] && !r.steps.isEmpty() && r.steps.last().to == s.from;
             s.fromT = run.temp[s.from], s.toT = run.temp[s.to], s.peakT = run.temp[s.peak];
-            // The loss from plateau to plateau: on a side without an overlapping neighbour, from where the rate is back at the
-            // noise (not at 2 % of the peak, which leaves out about 1 % of a step: calcium oxalate gave 12.23 / 18.99 / 29.82 %
-            // for 12.33 / 19.17 / 30.12 %), never past the valley to the next peak
-            const int nk = int(pk.size());
-            const int left = k > 0 ? valley(pk[k - 1], pk[k]) : i0, right = k + 1 < nk ? valley(pk[k], pk[k + 1]) : i1;
-            const int lossFrom = ovl[k] ? s.from : std::min(s.from, walk(s.peak, -1, left, lowR));
-            const int lossTo = k + 1 < nk && ovl[k + 1] ? s.to : std::max(s.to, walk(s.peak, +1, right, lowR));
+            const auto [lossFrom, lossTo] = lossRange(k);
+            s.lossFrom = lossFrom, s.lossTo = lossTo;
+            s.lossFromT = run.temp[lossFrom], s.lossToT = run.temp[lossTo];
             s.lossPct = r.massPct[lossFrom] - r.massPct[lossTo];
             s.residuePct = r.massPct[lossTo];
             s.dtgPeak = r.dtg[s.peak];
@@ -356,7 +363,7 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
         }
     }
     r.residuePct = r.massPct[b - 1];
-    const int driftEnd = r.steps.isEmpty() ? b - 1 : r.steps.first().from;
+    const int driftEnd = r.steps.isEmpty() ? b - 1 : r.steps.first().lossFrom;   // not counted twice
     r.driftPct = r.massPct[driftEnd] - r.massPct[a];
     r.driftFromT = run.temp[a], r.driftToT = run.temp[driftEnd];
     // holds after the ramp: the net change; a change within the scatter of single points is not a loss

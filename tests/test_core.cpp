@@ -2022,7 +2022,11 @@ void testCalcCheck() {
             calc("oxalate DTG peak T", g.steps[k].peakT, C[k], 0.5);
             // the 10 K Savitzky–Golay window lowers the peak of a narrow step: -0.587 for -0.617 %/K at w = 5 K (5 %)
             calc("oxalate DTG peak (-L/4w)", g.steps[k].dtgPeak, -L[k] / (4 * W[k]), 0.06 * L[k] / (4 * W[k]));
+            double left = 100;
+            for (int j = 0; j <= k; ++j) left -= L[j];
+            calc("oxalate residue after the step", g.steps[k].residuePct, left, 0.05);
         }
+        calc("oxalate drift before the first step (none)", g.driftPct, 0, 0.01);
         calc("oxalate residue", g.residuePct, 100 - 12.33 - 19.17 - 30.12, 0.05);
     }
     {   // the program's simulated run, with noise
@@ -2033,7 +2037,7 @@ void testCalcCheck() {
     }
     {   // DTG noise: white mass noise sigma (%), 2h+1 points dT apart: sigma / sqrt(sum u^2) / dT
         std::mt19937 rng(7);
-        std::normal_distribution<double> nd(0, 0.01);
+        const Normal nd{0, 0.01};
         Run r;
         for (double t = 0; t <= 6000; t += 1) r.time << t, r.temp << 30 + t / 6, r.mass << 10 * (1 + nd(rng) / 100);
         detectSegments(&r);

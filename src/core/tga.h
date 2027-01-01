@@ -30,6 +30,8 @@ struct Step {
     int segment = -1;
     int from = 0, to = 0, peak = 0;  // point indices: where DTG leaves and returns to its low level, and its peak
     double fromT = NAN, toT = NAN;
+    int lossFrom = 0, lossTo = 0;    // where the loss is read: plateau to plateau (wider than from/to unless it overlaps a neighbour)
+    double lossFromT = NAN, lossToT = NAN;
     double onset = NAN, endset = NAN, peakT = NAN;   // °C
     double lossPct = NAN;            // of the reference mass
     double residuePct = NAN;         // mass left after the step

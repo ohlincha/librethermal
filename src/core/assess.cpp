@@ -209,8 +209,8 @@ struct Builder {
                 mark(row, k, what, Level::Check, share(shift, value), "blank",
                      shift > std::abs(value) ? number + QStringLiteral(" below its uncertainty (%1 % of %2)").arg(f(shift, 1), ref) : number + QStringLiteral(" ± %1 % of %2 without a blank").arg(f(shift, 1), ref));
             };
-            for (int k = 0; k < count; ++k) test(Mark::Step, k, Mark::Loss, QStringLiteral("the loss of step %1").arg(k + 1), r.steps[k].lossPct, r.steps[k].fromT, r.steps[k].toT);
-            for (int k = 0; k < count; ++k) test(Mark::Step, k, Mark::Residue, QStringLiteral("the residue after step %1").arg(k + 1), r.steps[k].residuePct, r.refT, r.steps[k].toT);
+            for (int k = 0; k < count; ++k) test(Mark::Step, k, Mark::Loss, QStringLiteral("the loss of step %1").arg(k + 1), r.steps[k].lossPct, r.steps[k].lossFromT, r.steps[k].lossToT);
+            for (int k = 0; k < count; ++k) test(Mark::Step, k, Mark::Residue, QStringLiteral("the residue after step %1").arg(k + 1), r.steps[k].residuePct, r.refT, r.steps[k].lossToT);
             const int ofSteps = residues.names.size();
             test(Mark::RampResidue, 0, Mark::Residue, r.holds.isEmpty() ? QStringLiteral("the residue") : QStringLiteral("the residue of the ramp"), r.residuePct, r.refT, run.temp[g.end - 1]);
             for (int k = 0; k < r.holds.size(); ++k)
