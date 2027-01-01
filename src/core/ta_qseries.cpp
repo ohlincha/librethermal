@@ -386,7 +386,14 @@ const QRegularExpression &startOfData() {
 
 bool isTaQSeriesText(const QString &text) {
     const QString head = text.left(kMaxHeaderBytes);
-    return textStart().match(head).hasMatch() && startOfData().match(head).hasMatch();
+    if (!textStart().match(head).hasMatch()) return false;
+    const auto data = startOfData().match(head);
+    if (!data.hasMatch()) return false;
+    // the header names its signals ("Nsig", "Sig1"): an ordinary table that only begins alike is no such export
+    static const QRegularExpression nsig(QStringLiteral(R"(^Nsig[ \t]+\d+\s*$)"), QRegularExpression::CaseInsensitiveOption | QRegularExpression::MultilineOption),
+        sig1(QStringLiteral(R"(^Sig1[ \t]+\S)"), QRegularExpression::CaseInsensitiveOption | QRegularExpression::MultilineOption);
+    const QString header = head.left(data.capturedStart());
+    return nsig.match(header).hasMatch() && sig1.match(header).hasMatch();
 }
 
 bool readTaQSeriesText(const QString &text, const QString &name, Run *run, QString *error) {
