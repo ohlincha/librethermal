@@ -207,7 +207,7 @@ void testRoundTrip() {
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     testMissingValues();
-    // testEncodings();
+    testEncodings();
     // testUnits();
     // testTemperatureDifference();
     // testTaTextExport();

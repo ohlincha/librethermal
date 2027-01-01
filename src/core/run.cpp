@@ -60,6 +60,14 @@ QString decode(const QByteArray &bytes) {
         QStringDecoder d(*enc);
         return d(bytes);
     }
+    // UTF-16 without a byte order mark: text of ASCII characters has a zero in every other byte
+    if (bytes.size() >= 4) {
+        qsizetype zeroEven = 0, zeroOdd = 0;
+        const qsizetype n = std::min<qsizetype>(bytes.size() & ~qsizetype(1), 4096);
+        for (qsizetype i = 0; i < n; i += 2) zeroEven += bytes[i] == 0, zeroOdd += bytes[i + 1] == 0;
+        if (zeroOdd > n / 4 && zeroEven == 0) return QStringDecoder(QStringConverter::Utf16LE)(bytes);
+        if (zeroEven > n / 4 && zeroOdd == 0) return QStringDecoder(QStringConverter::Utf16BE)(bytes);
+    }
     QStringDecoder utf8(QStringDecoder::Utf8);
     QString s = utf8(bytes);
     if (!utf8.hasError()) return s;
