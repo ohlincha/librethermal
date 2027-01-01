@@ -2061,6 +2061,23 @@ void testCalcCheck() {
                 calc("narrow step: DTG drawn through its peak", g.dtg[g.steps[0].peak], g.steps[0].dtgPeak, 1e-12);
             }
         }
+        {   // two sharp steps 5.6 K apart, found as one with the full window: the narrow DTG would put a valley at its peak,
+            // so the step keeps the full window's DTG, and the reported peak is a peak of the curve drawn
+            Run r;
+            for (double t = 0; t <= 9000; t += 1) {
+                const double T = 30 + t / 10;
+                r.time << t * 0.6, r.temp << T, r.mass << 10 * (1 - 0.05 * logistic(T, 167.2, 0.25) - 0.05 * logistic(T, 172.8, 0.25));
+            }
+            detectSegments(&r);
+            const TgaResult g = analyseTga(r);
+            for (const Step &st : g.steps) {
+                const int k = st.peak;
+                check(k > 0 && k + 1 < g.dtg.size() && std::abs(g.dtg[k]) >= std::abs(g.dtg[k - 1]) && std::abs(g.dtg[k]) >= std::abs(g.dtg[k + 1]),
+                      "two sharp steps: the DTG peak is a peak of the curve", st.peakT);
+                check(!std::isfinite(st.onset) || !std::isfinite(st.endset) || (st.onset < st.peakT && st.peakT < st.endset),
+                      "two sharp steps: onset < peak < endset", st.onset, st.endset);
+            }
+        }
         // a flat run with mass noise: no step, and the DTG keeps its full window everywhere
         Run r;
         for (double t = 0; t <= 6000; t += 1) r.time << t, r.temp << 30 + t / 6, r.mass << 10 * (1 + nd(rng) / 100);

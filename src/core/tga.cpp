@@ -316,8 +316,12 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
     // A narrow step: over the step the DTG is smoothed over a third of its width (its loss divided by its DTG peak, about the
     // width at half height), as the DSC's slopes on a narrow peak, at least a tenth of the window and 5 points; the full
     // window lowers the peak of a logistic step of w = 5 K by 5 %. Twice, the second time with the new peak. The steps and
-    // their losses stay as found with the full window; the DTG over the step and its peak height change.
-    for (Step &s : r.steps) {
+    // their losses stay as found with the full window. Only a step that stands alone (no overlap with a neighbour) is
+    // narrowed, and only where the narrow DTG still has its peak at the step's peak (not two steps taken as one) and stands
+    // ten times above its own noise (Savitzky-Golay: the derivative's noise grows as the window's points to the power 1.5).
+    for (int k = 0; k < r.steps.size(); ++k) {
+        Step &s = r.steps[k];
+        if (s.overlapsPrevious || (k + 1 < r.steps.size() && r.steps[k + 1].overlapsPrevious)) continue;
         for (int pass = 0; pass < 2; ++pass) {
             if (!(std::abs(s.dtgPeak) > 0)) break;
             const double kelvin = std::clamp(std::abs(s.lossPct / s.dtgPeak) / 3, st.dtgWindowK / 10, st.dtgWindowK);
@@ -329,11 +333,21 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
             const QVector<double> dTi = savitzkyGolay(slice(run.temp, lo, hi), wn, order, 1);
             QVector<double> dti;
             if (run.hasTime()) dti = savitzkyGolay(slice(run.time, lo, hi), wn, order, 1);
-            for (int i = s.lossFrom; i <= s.lossTo; ++i) {
-                if (std::abs(dTi[i - lo]) > 1e-9) r.dtg[i] = dm[i - lo] / dTi[i - lo];
+            auto narrow = [&](int i) { return std::abs(dTi[i - lo]) > 1e-9 ? dm[i - lo] / dTi[i - lo] : NAN; };
+            int top = s.peak;   // the narrow DTG's peak over the step (same sign as the step's)
+            for (int i = s.lossFrom; i <= s.lossTo; ++i)
+                if (std::isfinite(narrow(i)) && narrow(i) * s.dtgPeak > 0 && std::abs(narrow(i)) > std::abs(narrow(top))) top = i;
+            const double here = narrow(s.peak), peakNarrow = narrow(top);
+            const double noiseNarrow = sigma * std::pow(double(w) / wn, 1.5);
+            if (!std::isfinite(here) || !std::isfinite(peakNarrow) || here * s.dtgPeak <= 0 || std::abs(here) < 0.8 * std::abs(peakNarrow) ||
+                (noiseNarrow > 0 && std::abs(peakNarrow) < 10 * noiseNarrow))
+                break;   // two steps taken as one, or too noisy for the narrow window: the full window's DTG stays
+            for (int i = s.lossFrom + 1; i < s.lossTo; ++i) {   // (the ends stay: a neighbour's DTG meets them)
+                if (std::isfinite(narrow(i))) r.dtg[i] = narrow(i);
                 if (!dti.isEmpty() && dti[i - lo] > 0) r.dtgPerMin[i] = dm[i - lo] / dti[i - lo] * 60;
             }
-            s.dtgPeak = r.dtg[s.peak];
+            s.peak = top, s.peakT = run.temp[top], s.dtgPeak = r.dtg[top];
+            s.peakToNoise = noiseNarrow > 0 ? -s.dtgPeak / noiseNarrow : INFINITY;   // (as above: a loss positive)
         }
     }
     // tangents: the plateau before and after (up to 10 K, not into a neighbouring step), the tangent at the DTG peak
