@@ -62,7 +62,9 @@ QByteArray runToJson(const Run &run, const Settings &s, const Analysis &a) {
                             {"dtgWindow_K", s.tga.dtgWindowK}, {"dtgOrder", s.tga.dtgOrder}, {"minStep_pct", s.tga.minStepPct},
                             {"minSampleMass_mg", s.tga.minSampleMg}, {"driftLimit_pct", s.tga.driftLimitPct}}},
         {"dsc", QJsonObject{{"exoUp", s.dsc.exoUp}, {"baseline", baselineName(s.dsc.baseline)}, {"minSampleMass_mg", s.dsc.minSampleMg},
-                            {"autoPeaks", s.autoPeaks}, {"peakWindows", pw}, {"glassWindows", gw}}}};
+                            {"autoPeaks", s.autoPeaks}, {"peakWindows", pw}, {"glassWindows", gw},
+                            {"crystallinity", QJsonObject{{"polymer", s.crystal.polymer}, {"dH100_J_g", numv(s.crystal.dH100)},
+                                                          {"polymerFraction", s.crystal.fraction}}}}}};
 
     QJsonArray steps, holds, peaks, glass, findings;
     for (const Step &st : a.tga.steps)
@@ -86,6 +88,16 @@ QByteArray runToJson(const Run &run, const Settings &s, const Analysis &a) {
     for (const Finding &f : a.findings)
         findings.append(QJsonObject{{"level", levelName(f.level)}, {"text", f.text}, {"advice", f.advice}});
     QJsonObject results{{"steps", steps}, {"holds", holds}, {"peaks", peaks}, {"glassTransitions", glass}, {"findings", findings}};
+    if (!s.crystal.polymer.isEmpty()) {
+        QJsonArray cold;
+        for (int k : a.crystal.cold) cold.append(k + 1);
+        results["crystallinity"] = a.crystal.ok
+            ? QJsonObject{{"percent", numv(a.crystal.percent)}, {"polymer", a.crystal.polymer}, {"dHm_J_g", numv(a.crystal.dHm)},
+                          {"dHcc_J_g", numv(a.crystal.dHcc)}, {"dH100_J_g", numv(a.crystal.dH100)}, {"dH100_source", a.crystal.source},
+                          {"polymerFraction", a.crystal.fraction}, {"meltingPeak", a.crystal.melt + 1}, {"coldCrystallizationPeaks", cold},
+                          {"text", crystallinityText(a.crystal)}}
+            : QJsonObject{{"error", a.crystal.error}};
+    }
     results["assessment"] = toJson(a.assessment);   // the answers and marks as in the window and the report
     if (a.tga.ok)
         results["tga"] = QJsonObject{{"residue_pct", numv(a.tga.residuePct)}, {"dtg", a.tga.smoothing()},
@@ -187,6 +199,10 @@ bool runFromJson(const QByteArray &json, Run *run, Settings *s, QString *error) 
     s->autoPeaks = c["autoPeaks"].toBool(true);
     for (const QJsonValue &w : c["peakWindows"].toArray()) s->peakWindows << window(w);
     for (const QJsonValue &w : c["glassWindows"].toArray()) s->glassWindows << window(w);
+    const QJsonObject x = c["crystallinity"].toObject();
+    s->crystal.polymer = x["polymer"].toString();
+    s->crystal.dH100 = x["dH100_J_g"].isDouble() ? x["dH100_J_g"].toDouble() : NAN;
+    s->crystal.fraction = x["polymerFraction"].toDouble(1);
     return true;
 }
 

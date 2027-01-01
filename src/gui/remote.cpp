@@ -351,6 +351,18 @@ Remote::Remote(MainWindow *w) : QObject(w), w_(w) {
     add("smallest", "PERCENT", "TGA: smallest mass loss listed as a step, in % of the basis", "smallest 0.5", [this, set](Args a) { return set("smallest PERCENT", w_->minStep_, a.value(0), u("Smallest mass loss listed")); });
     add("exo", "up|down", "DSC: exothermic direction of the heat flow", "exo up", [this, pick](Args a) { return pick("exo", w_->exo_, {"up", "down"}, a.value(0)); });
     add("baseline", "linear|sigmoidal", "DSC: baseline under the peaks", "baseline linear", [this, pick](Args a) { return pick("baseline", w_->baseline_, {"linear", "sigmoidal"}, a.value(0)); });
+    add("crystallinity", "off | PE|PP|PET|other [DH100_J_G] [POLYMER_PERCENT]", "DSC: the polymer's crystallinity (ΔHm − ΔHcc) / (ΔH100 × fraction); a ΔH100 of your own replaces the built-in one", "crystallinity PET 140 100", [this](Args a) {
+        const QString p = a.value(0).toLower();
+        const int k = p == "off" ? 0 : w_->polymer_->findData(p == "other" ? p : p.toUpper());
+        if (k < 0 || a.size() > 3) return no(u("Which polymer?"), {"crystallinity off", "crystallinity PE", "crystallinity PP", "crystallinity PET", "crystallinity other DH100 [POLYMER_PERCENT]"});
+        double dh = NAN, frac = NAN;
+        if (a.size() > 1 && (!number(a.value(1), &dh) || dh <= 0 || dh > w_->dh100_->maximum())) return no(u("ΔH100: J/g, above 0 and up to %1").arg(w_->dh100_->maximum()), {"crystallinity PET 140"});
+        if (a.size() > 2 && (!number(a.value(2), &frac) || frac < w_->polyFraction_->minimum() || frac > 100)) return no(u("Polymer in sample: 1 to 100 %"), {"crystallinity PP 207 60"});
+        w_->polymer_->setCurrentIndex(k);
+        if (std::isfinite(dh)) w_->dh100_->setValue(dh);
+        if (std::isfinite(frac)) w_->polyFraction_->setValue(frac);
+        return ok(state());
+    });
     add("glass", "add FROM TO [SEGMENT] | remove N", "DSC: adds a glass-transition window (°C) in a segment (without: the one chosen in the window), or removes window N", "glass add 40 90 1", [this, nothing](Args a) {
         double from = 0, to = 0;
         if (!w_->run_.size()) return nothing();
@@ -486,7 +498,10 @@ QJsonObject Remote::state() const {
     QJsonArray glass, segs;
     for (int i = 0; i < w_->tgList_->count(); ++i) glass << u("%1: ").arg(i + 1) + w_->tgList_->item(i)->text();
     o["settings"] = QJsonObject{{"mass_percent_of", w_->massBasis()}, {"dtg_smoothing_window_K", s.tga.dtgWindowK}, {"smallest_mass_loss_listed_percent", s.tga.minStepPct},
-                                {"exothermic_direction", w_->exo_->currentText()}, {"baseline_under_peaks", w_->baseline_->currentText()}, {"glass_transition_windows", glass}};
+                                {"exothermic_direction", w_->exo_->currentText()}, {"baseline_under_peaks", w_->baseline_->currentText()}, {"glass_transition_windows", glass},
+                                {"crystallinity", QJsonObject{{"polymer", s.crystal.polymer.isEmpty() ? QStringLiteral("off") : s.crystal.polymer}, {"dH100_J_g", real(s.crystal.dH100)},
+                                                              {"polymer_percent", 100 * s.crystal.fraction}, {"source", w_->analysis_.crystal.source},
+                                                              {"result", s.crystal.polymer.isEmpty() ? QString() : thermal::crystallinityText(w_->analysis_.crystal)}}}};
     if (!r.size()) return o;
     for (int k = 0; k < r.segments.size(); ++k) {
         const auto &g = r.segments[k];
@@ -748,7 +763,7 @@ void Remote::answerWaiting() {
 
 void Remote::bind() {
     MainWindow &w = *w_;
-    name(w.addRef_, "reference"), name(w.removeRef_, "reference"), name(w.refTable_, "reference"), name(w.modes_, "page"), name(w.refKind_, "basis"), name(w.refTemp_, "basis"), name(w.dtgWindow_, "smoothing"), name(w.minStep_, "smallest"), name(w.exo_, "exo"), name(w.baseline_, "baseline");
+    name(w.addRef_, "reference"), name(w.removeRef_, "reference"), name(w.refTable_, "reference"), name(w.modes_, "page"), name(w.refKind_, "basis"), name(w.refTemp_, "basis"), name(w.dtgWindow_, "smoothing"), name(w.minStep_, "smallest"), name(w.exo_, "exo"), name(w.baseline_, "baseline"), name(w.polymer_, "crystallinity"), name(w.dh100_, "crystallinity"), name(w.polyFraction_, "crystallinity");
     for (QWidget *x : {static_cast<QWidget *>(w.tgFrom_), static_cast<QWidget *>(w.tgTo_), static_cast<QWidget *>(w.tgSeg_), static_cast<QWidget *>(w.addTg_), static_cast<QWidget *>(w.removeTg_), static_cast<QWidget *>(w.tgList_)}) name(x, "glass");
     name(w.plot_, "zoom"), name(w.results_, "table|export"), name(w.name_, "name"), name(w.simulate_, "simulate"), name(w.simKind_, "simulate|example"), name(w.stop_, "stop"), name(w.clear_, "clear");
     name(w.compFrom_, "range"), name(w.compTo_, "range"), name(w.compShift_, "shift"), name(w.useHint_, "use-hint"), name(w.mass_, "mass"), name(w.blank_, "blank"), name(w.segments_, "gas"), name(w.checked_, "answers|details"), name(w.open_, "open"), name(w.save_, "save"), name(w.report_, "report"), name(w.showLeft_, "panel");

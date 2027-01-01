@@ -61,4 +61,32 @@ GlassTransition analyseGlass(const Run &run, const Window &w, const DscSettings 
 // peak windows suggested in a segment: where the signal leaves a smooth baseline by more than its noise
 QVector<Window> suggestPeaks(const Run &run, int segment);
 
+// Crystallinity of a polymer: X = (dHm - dHcc) / (dH100 * w), dHm the melting enthalpy, dHcc that of cold crystallization
+// on the same heating, dH100 the melting enthalpy of the fully crystalline polymer, w the polymer's mass fraction in the sample.
+// Built-in dH100 only where a checked source gives it; published values differ by 10 % or more, so the user may enter another.
+struct PolymerRef {
+    QString key, name;
+    double dH100;      // J/g
+    QString source;
+};
+const QVector<PolymerRef> &polymerReferences();   // PE, PP, PET
+struct CrystallinitySettings {
+    QString polymer;          // empty: not calculated; a key of polymerReferences(), or "other"
+    double dH100 = NAN;       // J/g: the user's value (needed for "other"; replaces the built-in one when given)
+    double fraction = 1;      // mass fraction of the polymer in the sample, 0 < w <= 1
+};
+struct Crystallinity {
+    bool ok = false;
+    QString error;            // why there is none (no heating with a melting peak ...)
+    QString polymer, source;  // the name, and where dH100 comes from ("entered by the user" for the user's value)
+    double dH100 = NAN, fraction = 1;
+    int melt = -1;            // index of the melting peak
+    QVector<int> cold;        // indices of the cold-crystallization peaks (exothermic, below the melting peak, same heating)
+    double dHm = NAN, dHcc = 0, percent = NAN;   // J/g, J/g, %
+};
+// melting: the largest endothermic peak in the first heating segment that has one; cold crystallization: the exothermic
+// peaks of that segment below its peak temperature
+Crystallinity crystallinity(const Run &run, const QVector<DscPeak> &peaks, const CrystallinitySettings &s);
+QString crystallinityText(const Crystallinity &c);   // the result, the formula with its numbers, and the source
+
 }  // namespace thermal

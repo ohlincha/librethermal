@@ -10,12 +10,14 @@ struct Settings {
     bool autoPeaks = true;        // DSC peak windows suggested from the data (otherwise peakWindows as given)
     QVector<Window> peakWindows;
     QVector<Window> glassWindows;
+    CrystallinitySettings crystal;   // DSC: the polymer's crystallinity (off while no polymer is chosen)
 };
 
 struct Analysis {
     TgaResult tga;
     QVector<DscPeak> peaks;
     QVector<GlassTransition> glass;
+    Crystallinity crystal;
     Findings findings;
     Assessment assessment;   // what the window and the report show: answers, marks at the numbers, Details
 };

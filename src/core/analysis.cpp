@@ -27,6 +27,7 @@ Analysis analyse(const Run &run, Settings *s, bool followFile) {
                 if (q.ip < p.ip && beside(q.i1, p.i0)) p.endShare[0] = 0;
             }
         for (const Window &w : s->glassWindows) a.glass << analyseGlass(run, w, s->dsc);
+        a.crystal = crystallinity(run, a.peaks, s->crystal);
         a.findings << checkDsc(run, a.peaks, a.glass, s->dsc);
     }
     // Stop findings first, then warnings, then notes
@@ -101,6 +102,7 @@ QString reportText(const Run &run, const Settings &s, const Analysis &a) {
               << num(g.endset, 1) << " °C, ΔCp " << num(g.deltaCp, 3) << " J/(g K)\n";
             marks(Mark::Glass, k);
         }
+        if (!s.crystal.polymer.isEmpty()) t << crystallinityText(a.crystal) << "\n";
     }
     t << detailsText(q);
     return out;

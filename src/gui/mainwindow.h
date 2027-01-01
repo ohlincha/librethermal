@@ -109,6 +109,9 @@ private:
     QFrame *answerBox_[3] = {};
     QLabel *answerName_[3] = {}, *answerWord_[3] = {}, *answerText_[3] = {}, *answerTodo_[3] = {};
     QLabel *checked_ = nullptr, *status_ = nullptr, *smoothing_ = nullptr, *tgEmpty_ = nullptr;
+    QComboBox *polymer_ = nullptr;                                   // crystallinity: none, PE, PP, PET, other
+    QDoubleSpinBox *dh100_ = nullptr, *polyFraction_ = nullptr;      // ΔH100 (J/g), polymer in the sample (%)
+    QLabel *dh100Source_ = nullptr;
     QDialog *details_ = nullptr;
     QTextBrowser *detailsText_ = nullptr;
     QFrame *left_ = nullptr;

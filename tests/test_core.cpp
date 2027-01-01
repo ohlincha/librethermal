@@ -2128,6 +2128,39 @@ void testCalcCheck() {
     }
 }
 
+void testCrystallinity() {   // (dHm - dHcc) / (dH100 w), made-up peaks: a PET-like first heating, a cooling, a second heating
+    Run r;
+    r.segments = {Segment{0, 100, SegmentType::Heating}, Segment{100, 200, SegmentType::Cooling}, Segment{200, 300, SegmentType::Heating}};
+    auto peak = [](int seg, bool endo, double t, double h) { DscPeak p; p.ok = true; p.window.segment = seg; p.endothermic = endo; p.peakT = t; p.enthalpy = h; return p; };
+    const QVector<DscPeak> pk{peak(0, true, 80, 2.0),          // a small endotherm (relaxation at the glass transition): not the melting
+                              peak(0, false, 135, -25.0),      // cold crystallization
+                              peak(0, true, 250, 50.0),        // melting
+                              peak(0, false, 270, -1.0),       // above the melting peak: not counted
+                              peak(1, false, 200, -40.0), peak(2, true, 252, 45.0)};
+    CrystallinitySettings s;
+    check(!crystallinity(r, pk, s).ok && crystallinity(r, pk, s).error.isEmpty(), "crystallinity off without a polymer");
+    s.polymer = "PET";
+    Crystallinity c = crystallinity(r, pk, s);
+    check(c.ok && c.melt == 2 && c.cold == QVector<int>{1}, "melting and cold crystallization peaks", c.melt);
+    near(c.dH100, 140, 1e-9, "PET dH100 (Wunderlich)");
+    near(c.percent, 100 * (50.0 - 25.0) / 140, 1e-9, "PET crystallinity");
+    check(crystallinityText(c).contains("17.9 %") && crystallinityText(c).contains("Wunderlich"), "crystallinity text");
+    s.fraction = 0.5;   // half of the sample is polymer
+    near(crystallinity(r, pk, s).percent, 2 * 100 * 25.0 / 140, 1e-9, "polymer fraction");
+    s.dH100 = 166;   // another published value, entered
+    c = crystallinity(r, pk, s);
+    check(c.source == "entered by the user" && std::abs(c.percent - 100 * 25.0 / (166 * 0.5)) < 1e-9, "user's dH100", c.percent);
+    s = {};
+    s.polymer = "other";
+    check(!crystallinity(r, pk, s).ok && crystallinity(r, pk, s).error.contains("Enter"), "other polymer needs dH100");
+    s.dH100 = 100, s.fraction = 0;
+    check(!crystallinity(r, pk, s).ok, "fraction 0 refused");
+    s.fraction = 1;
+    check(!crystallinity(r, {pk[4]}, s).ok && crystallinity(r, {pk[4]}, s).error.contains("No melting"), "no melting peak on heating");
+    near(polymerReferences()[0].dH100, 293, 0, "PE 293 J/g");
+    near(polymerReferences()[1].dH100, 207, 0, "PP 207 J/g");
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     testReaders();
@@ -2147,6 +2180,7 @@ int main(int argc, char **argv) {
     testComposeReview();
     testComposeSteps();
     testCalcCheck();
+    testCrystallinity();
     if (failures) {
         std::printf("%d failures\n", failures);
         return 1;

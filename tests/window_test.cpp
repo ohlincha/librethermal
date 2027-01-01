@@ -118,6 +118,17 @@ int main(int argc, char **argv) {
     covered("glass");
     picture("dark-dsc-glass");
     check(setting("glass remove 1", "glass_transition_windows").toArray().isEmpty(), "glass remove");
+    refused("crystallinity PVC"), refused("crystallinity PE -3"), refused("crystallinity PE 293 0");
+    {
+        const QJsonObject c = setting("crystallinity PE", "crystallinity").toObject();
+        check(c["polymer"].toString() == "PE" && c["dH100_J_g"].toDouble() == 293 && c["source"].toString().contains("Wunderlich") &&
+              c["result"].toString().startsWith("Crystallinity"), "crystallinity PE");
+        const QJsonObject o = setting("crystallinity other 100 50", "crystallinity").toObject();
+        check(o["source"].toString() == "entered by the user" && o["polymer_percent"].toDouble() == 50, "crystallinity other");
+        check(good("table")["text"].toString().contains("Crystallinity"), "crystallinity row");
+        covered("crystallinity");
+        check(setting("crystallinity off", "crystallinity").toObject()["polymer"].toString() == "off", "crystallinity off");
+    }
     good("example tga-inert");
     check(good("table")["columns"].toArray().at(4) == "Mass loss (% of initial mass)", "the basis of the mass loss");
     check(setting("basis 120", "mass_percent_of") == "mass at 120 °C" && good("table")["columns"].toArray().at(4) == "Mass loss (% of mass at 120 °C)", "basis");

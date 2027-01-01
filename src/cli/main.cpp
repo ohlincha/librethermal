@@ -100,7 +100,8 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     QStringList args = app.arguments().mid(1);
     auto usage = [] {
-        std::fprintf(stderr, "usage: librethermal-cli --report [--basis initial|dry|final|TEMPERATURE] [--example | --example-dsc | FILE...]\n"
+        std::fprintf(stderr, "usage: librethermal-cli --report [--basis initial|dry|final|TEMPERATURE] [--polymer PE|PP|PET|other [--dh100 J_PER_G] [--polymer-fraction 0..1]]\n"
+                             "                        [--example | --example-dsc | FILE...]   (--polymer: DSC crystallinity)\n"
                              "       librethermal-cli --compose SAMPLE... --reference FILE=NAME[,CONTENT%][,E=KJ] ... [--basis ...] [--shift K] [--range FROM:TO] [--gas air|inert] [--json]\n"
                              "                        what each sample holds of each reference; --compose --example\n"
                              "       librethermal-cli --json OUT FILE\n"
@@ -127,6 +128,35 @@ int main(int argc, char **argv) {
         if (!setBasis(basis, &t)) return usage();
         args.remove(at, 2);
     }
+    CrystallinitySettings crystal;
+    bool crystalGiven = false;
+    for (const char *opt : {"--polymer", "--dh100", "--polymer-fraction"}) {
+        const int at = int(args.indexOf(QLatin1String(opt)));
+        if (at < 0) continue;
+        const QString v = args.value(at + 1);
+        bool ok = true;
+        if (QLatin1String(opt) == QLatin1String("--polymer")) {
+            crystal.polymer = v == "other" ? v : v.toUpper();
+            ok = crystal.polymer == "other";
+            for (const PolymerRef &p : polymerReferences()) ok = ok || p.key == crystal.polymer;
+        } else if (QLatin1String(opt) == QLatin1String("--dh100")) {
+            crystal.dH100 = v.toDouble(&ok);
+            ok = ok && crystal.dH100 > 0;
+        } else {
+            crystal.fraction = v.toDouble(&ok);
+            ok = ok && crystal.fraction > 0 && crystal.fraction <= 1;
+        }
+        if (!ok) {
+            std::fprintf(stderr, "%s: %s\n", opt, QLatin1String(opt) == QLatin1String("--polymer") ? "PE, PP, PET or other" : QLatin1String(opt) == QLatin1String("--dh100") ? "J/g, above 0" : "above 0, at most 1");
+            return 2;
+        }
+        crystalGiven = true;
+        args.remove(at, 2);
+    }
+    if (crystalGiven && crystal.polymer.isEmpty()) {
+        std::fprintf(stderr, "--dh100 and --polymer-fraction need --polymer\n");
+        return 2;
+    }
     for (const QString &a : args) {
         Run r;
         Settings s;
@@ -138,6 +168,7 @@ int main(int argc, char **argv) {
             return 1;
         }
         if (!basis.isEmpty()) setBasis(basis, &s.tga);
+        if (crystalGiven) s.crystal = crystal;
         if (const NameHint h = nameHint(r); h.any()) std::fprintf(stderr, "%s: %s Not used.\n", qUtf8Printable(r.name), qUtf8Printable(h.text()));
         runs << qMakePair(r, s);
         saved << (!a.startsWith(QLatin1String("--")) && isRunFile(a));

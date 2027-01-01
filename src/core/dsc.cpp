@@ -491,4 +491,53 @@ QVector<Window> suggestPeaks(const Run &run, int segment) {
     return out;
 }
 
+const QVector<PolymerRef> &polymerReferences() {
+    // B. Wunderlich's recommended values (ATHAS data bank), per mole of repeat unit: PE 4.11 kJ/mol (14.03 g/mol),
+    // PP 8.7 kJ/mol (42.08 g/mol), PET 26.9 kJ/mol (192.2 g/mol); B. Wunderlich, Thermal Analysis of Polymeric Materials,
+    // Springer, Berlin 2005, doi:10.1007/b137476. Other published values: PP about 165 to 209 J/g, PET 117 to 166 J/g.
+    static const QString src = QStringLiteral("Wunderlich, Thermal Analysis of Polymeric Materials (2005), ATHAS data bank");
+    static const QVector<PolymerRef> r{{QStringLiteral("PE"), QStringLiteral("polyethylene"), 293, src},
+                                       {QStringLiteral("PP"), QStringLiteral("polypropylene (isotactic)"), 207, src},
+                                       {QStringLiteral("PET"), QStringLiteral("poly(ethylene terephthalate)"), 140, src}};
+    return r;
+}
+
+Crystallinity crystallinity(const Run &run, const QVector<DscPeak> &peaks, const CrystallinitySettings &s) {
+    Crystallinity c;
+    if (s.polymer.isEmpty()) return c;
+    c.fraction = s.fraction;
+    c.polymer = s.polymer == QLatin1String("other") ? QStringLiteral("the polymer") : s.polymer;
+    for (const PolymerRef &p : polymerReferences())
+        if (p.key == s.polymer) c.polymer = p.name, c.dH100 = p.dH100, c.source = p.source;
+    if (std::isfinite(s.dH100) && s.dH100 > 0 && s.dH100 != c.dH100) c.dH100 = s.dH100, c.source = QStringLiteral("entered by the user");
+    if (!(c.dH100 > 0)) return c.error = QStringLiteral("Enter the melting enthalpy of the fully crystalline polymer."), c;
+    if (!(s.fraction > 0 && s.fraction <= 1)) return c.error = QStringLiteral("The polymer's mass fraction must be above 0 and at most 1."), c;
+    for (int g = 0; g < run.segments.size() && c.melt < 0; ++g) {
+        if (run.segments[g].type != SegmentType::Heating) continue;
+        for (int k = 0; k < peaks.size(); ++k)
+            if (peaks[k].ok && peaks[k].window.segment == g && peaks[k].endothermic && std::isfinite(peaks[k].enthalpy) &&
+                (c.melt < 0 || peaks[k].enthalpy > peaks[c.melt].enthalpy))
+                c.melt = k;
+    }
+    if (c.melt < 0) return c.error = QStringLiteral("No melting peak on heating: no crystallinity."), c;
+    const DscPeak &m = peaks[c.melt];
+    c.dHm = m.enthalpy;
+    for (int k = 0; k < peaks.size(); ++k)
+        if (peaks[k].ok && peaks[k].window.segment == m.window.segment && !peaks[k].endothermic && std::isfinite(peaks[k].enthalpy) &&
+            peaks[k].peakT < m.peakT)
+            c.cold << k, c.dHcc += std::abs(peaks[k].enthalpy);
+    c.percent = 100 * (c.dHm - c.dHcc) / (c.dH100 * c.fraction);
+    c.ok = true;
+    return c;
+}
+
+QString crystallinityText(const Crystallinity &c) {
+    if (!c.ok) return c.error;
+    const auto f = [](double v, int p) { return QString::number(v, 'f', p); };
+    QStringList peaks{QStringLiteral("peak %1 melting").arg(c.melt + 1)};
+    for (int k : c.cold) peaks << QStringLiteral("peak %1 cold crystallization").arg(k + 1);
+    return QStringLiteral("Crystallinity %1 % of %2: (ΔHm %3 − ΔHcc %4 J/g) / (ΔH100 %5 J/g × polymer fraction %6); %7. ΔH100 from %8; published values differ by 10 % or more.")
+        .arg(f(c.percent, 1), c.polymer, f(c.dHm, 1), f(c.dHcc, 1), f(c.dH100, 1), f(c.fraction, 2), peaks.join(QStringLiteral(", ")), c.source);
+}
+
 }  // namespace thermal

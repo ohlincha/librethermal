@@ -1,5 +1,9 @@
 # Changes
 
+## 0.2.0 (2 January 2027)
+
+- DSC: crystallinity of a polymer, X = (ΔHm − ΔHcc) / (ΔH100 × polymer fraction), from the melting peak on the first heating and the cold crystallization below it. ΔH100 built in for PE (293 J/g), PP (207 J/g) and PET (140 J/g), Wunderlich's values, with the source shown; any other value can be entered, and for other polymers it must be. The result row, the report, the saved run, `--polymer`, `--dh100`, `--polymer-fraction` on the command line and `crystallinity` in the remote give the formula with its numbers. Help says how much published ΔH100 values differ.
+
 ## 0.1.10 (2 January 2027)
 
 - Text exports: UTF-16 text without a byte order mark is read. Time columns in min, mins, hr or hours and temperature in °F or
