@@ -495,7 +495,7 @@ const QVector<PolymerRef> &polymerReferences() {
     // B. Wunderlich's recommended values (ATHAS data bank), per mole of repeat unit: PE 4.11 kJ/mol (14.03 g/mol),
     // PP 8.7 kJ/mol (42.08 g/mol), PET 26.9 kJ/mol (192.2 g/mol); B. Wunderlich, Thermal Analysis of Polymeric Materials,
     // Springer, Berlin 2005, doi:10.1007/b137476. Other published values: PP about 165 to 209 J/g, PET 117 to 166 J/g.
-    static const QString src = QStringLiteral("Wunderlich, Thermal Analysis of Polymeric Materials (2005), ATHAS data bank");
+    static const QString src = QStringLiteral("Wunderlich 2005 (ATHAS data bank)");
     static const QVector<PolymerRef> r{{QStringLiteral("PE"), QStringLiteral("polyethylene"), 293, src},
                                        {QStringLiteral("PP"), QStringLiteral("polypropylene (isotactic)"), 207, src},
                                        {QStringLiteral("PET"), QStringLiteral("poly(ethylene terephthalate)"), 140, src}};

@@ -129,6 +129,7 @@ int main(int argc, char **argv) {
         check(setting("crystallinity PET 166", "crystallinity").toObject()["dH100_J_g"].toDouble() == 166 &&
               setting("crystallinity PET", "crystallinity").toObject()["dH100_J_g"].toDouble() == 140, "crystallinity back to the built-in value");
         check(good("table")["text"].toString().contains("Crystallinity"), "crystallinity row");
+        picture("dark-dsc-crystallinity");
         covered("crystallinity");
         check(setting("crystallinity off", "crystallinity").toObject()["polymer"].toString() == "off", "crystallinity off");
     }

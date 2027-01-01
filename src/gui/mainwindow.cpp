@@ -219,13 +219,16 @@ MainWindow::MainWindow() {
         v->addWidget(section(QStringLiteral("Crystallinity"), w));
         polymer_ = new QComboBox(w);
         polymer_->addItem(QStringLiteral("Not calculated"), QString());
-        for (const PolymerRef &p : polymerReferences()) polymer_->addItem(p.key + QStringLiteral(", ") + p.name, p.key);
+        for (const PolymerRef &p : polymerReferences()) {
+            polymer_->addItem(p.key, p.key);
+            polymer_->setItemData(polymer_->count() - 1, p.name, Qt::ToolTipRole);
+        }
         polymer_->addItem(QStringLiteral("Other polymer"), QStringLiteral("other"));
         polymer_->setToolTip(QStringLiteral("(ΔHm − ΔHcc) / (ΔH100 × polymer fraction), from the melting peak on the first heating and the cold crystallization below it"));
         v->addWidget(polymer_);
         auto *cRow = new QHBoxLayout;
         cRow->addWidget(new QLabel(QStringLiteral("ΔH100"), w));
-        dh100_ = spin(w, 0, 5000, 2, 1, QStringLiteral(" J/g"));
+        dh100_ = spin(w, 0, 5000, 1, 1, QStringLiteral(" J/g"));
         dh100_->setSpecialValueText(QStringLiteral("enter"));
         dh100_->setToolTip(QStringLiteral("Melting enthalpy of the fully crystalline polymer; published values differ by 10 % or more"));
         cRow->addWidget(dh100_, 1);
@@ -235,10 +238,10 @@ MainWindow::MainWindow() {
         dh100Source_->setWordWrap(true);
         v->addWidget(dh100Source_);
         auto *fRow = new QHBoxLayout;
-        fRow->addWidget(new QLabel(QStringLiteral("Polymer in sample"), w));
-        polyFraction_ = spin(w, 0.01, 100, 2, 1, QStringLiteral(" %"));
+        fRow->addWidget(new QLabel(QStringLiteral("Polymer"), w));
+        polyFraction_ = spin(w, 0.1, 100, 1, 1, QStringLiteral(" %"));
         polyFraction_->setValue(100);
-        polyFraction_->setToolTip(QStringLiteral("Mass fraction of the polymer (less than 100 % in a filled or blended sample)"));
+        polyFraction_->setToolTip(QStringLiteral("Mass fraction of the polymer in the sample (less than 100 % when filled or blended)"));
         fRow->addWidget(polyFraction_, 1);
         v->addLayout(fRow);
         v->addStretch(1);
@@ -617,13 +620,10 @@ void MainWindow::refresh() {
         if (on) {
             const QString none = QStringLiteral("–");
             setRow(results_, row, {QStringLiteral("Crystallinity"), c.ok ? QStringLiteral("%1, ").arg(analysis_.peaks[c.melt].window.segment + 1) + segmentTypeName(SegmentType::Heating) : none,
-                                   none, none, none, c.ok ? QStringLiteral("%1 %").arg(f(c.percent, 1)) : none, c.ok ? c.polymer : QString()});
+                                   none, none, none, c.ok ? QStringLiteral("%1 %").arg(f(c.percent, 1)) : none, c.ok ? settings_.crystal.polymer.toUpper().replace(QStringLiteral("OTHER"), QStringLiteral("polymer")) : QString()});
             for (int col = 0; col < results_->columnCount(); ++col)
                 if (auto *it = results_->item(row, col)) it->setToolTip(crystallinityText(c));
-            if (results_->columnCount() > 7)
-                results_->setItem(row, 7, new QTableWidgetItem(c.ok ? QStringLiteral("(ΔHm %1 − ΔHcc %2) / (%3 × %4); %5").arg(f(c.dHm, 1), f(c.dHcc, 1), QString::number(c.dH100, 'g', 4), QString::number(c.fraction, 'g', 3),
-                                                                                                                              c.source == QLatin1String("entered by the user") ? c.source : QStringLiteral("Wunderlich 2005"))
-                                                                    : c.error));
+            if (results_->columnCount() > 7 && !c.ok) results_->setItem(row, 7, new QTableWidgetItem(c.error));   // (the formula: tooltip, report)
             ++row;
         }
         results_->setRowCount(row);
