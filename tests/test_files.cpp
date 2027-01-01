@@ -182,6 +182,17 @@ void testColumns() {
         check(readTextData(f, "dsc", &r, &err) && r.size() == kPoints, "\"Differential\" in the temperature name: read", r.size(), kPoints);
         if (r.size() == kPoints) near(r.temp[100], tempAt(100), 1e-9, "Differential: temperature");
     }
+    {   // a DTA signal named "Temperature Difference" in µV stays the signal; a mass column whose only bracket is "(min.)"
+        const QByteArray f = csvOxalate("Temperature (°C),Temperature Difference (uV)",
+                                        [](int i) { return num(tempAt(i), 2) + "," + num(0.1 * i, 2); });
+        Run r;
+        QString err;
+        check(readTextData(f, "dta", &r, &err) && r.heatFlow.size() == kPoints, "DTA signal in uV kept", r.heatFlow.size(), kPoints);
+        const QByteArray g = csvOxalate("Temperature (°C),Weight (min.)",
+                                        [](int i) { return num(tempAt(i), 2) + "," + num(oxalateMg(tempAt(i)), 5); });
+        Run q;
+        check(readTextData(g, "wmin", &q, &err) && q.mass.size() == kPoints, "Weight (min.): the mass by its name", q.mass.size(), kPoints);
+    }
     {
         const QByteArray f = csvOxalate("Temperature (°C),Weight (min.) (mg)",
                                         [](int i) { return num(tempAt(i), 2) + "," + num(oxalateMg(tempAt(i)), 5); });

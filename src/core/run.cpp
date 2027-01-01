@@ -259,7 +259,9 @@ Role roleOf(const QString &name, const QString &unit) {
     if (unit == QStringLiteral("rate") || rateName.match(name).hasMatch()) return Role::Rate;
     if (unit == QStringLiteral("dtg") || has(name, {"dtg", "deriv", "d(", "dm/dt", "dtga"})) return Role::Dtg;
     // a temperature difference (SDT, DTA: "Temperature Difference (°C/mg)") is not the temperature
-    const bool tempLike = unit == QStringLiteral("C") || unit == QStringLiteral("K") || unit == QStringLiteral("F") || has(name, {"temp"});
+    // (a DTA signal "Temperature Difference (uV)" keeps its heat-flow role: only temperature units, or none, count here)
+    const bool tempLike = unit == QStringLiteral("C") || unit == QStringLiteral("K") || unit == QStringLiteral("F") ||
+                          (unit.isEmpty() && has(name, {"temp"}));
     if (tempLike && isDifference(name)) return Role::None;
     if (unit == QStringLiteral("C") || unit == QStringLiteral("K") || unit == QStringLiteral("F")) return Role::Temp;
     if (unit == QStringLiteral("s") || unit == QStringLiteral("min") || unit == QStringLiteral("h") || unit == QStringLiteral("ms"))
@@ -449,11 +451,11 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
         // °F or written-out kelvin make a temperature column only under a temperature name ("Ambient (°F)" is none)
         if (role[c] == Role::Temp && !has(bare[c], {"temp"}) &&
             (code[c] == QStringLiteral("F") || QStringList{"kelvin", "fahrenheit"}.contains(u.toLower().remove(u' '))))
-            role[c] = Role::None;
+            role[c] = roleOf(bare[c], {});   // the name decides, as when 0.1.9 did not know the unit
         // a time unit written out ("hr", "mins", "min.") makes a time column only under a time name ("Hold Duration (hr)" is none)
         if (role[c] == Role::Time && !has(bare[c], {"time", "zeit"}) && bare[c] != QStringLiteral("t")) {
             const QString u0 = u.toLower().remove(u' ');
-            if (!QStringList{"s", "sec", "min", "h", "ms"}.contains(u0)) role[c] = Role::None;
+            if (!QStringList{"s", "sec", "min", "h", "ms"}.contains(u0)) role[c] = roleOf(bare[c], {});   // the name decides, as in 0.1.9
         }
         switch (role[c]) {
         case Role::Temp:
