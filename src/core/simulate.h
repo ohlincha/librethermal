@@ -14,7 +14,7 @@ struct SimStep { double centre, lossPct; };
 QVector<SimStep> simulatedTgaSteps(Atmosphere atmosphere = Atmosphere::Air);
 
 // DSC of indium and tin side by side, half of the mass each: 2 min at 25 °C, heating to 260 °C and cooling to 25 °C at 10 K/min; 5 mg; mW, exo up.
-// Melting at 156.6 °C (indium, 28.6 J/g) and 231.9 °C (tin, 60.4 J/g) on heating, crystallisation on cooling.
+// Melting at 156.6 °C (indium, 28.6 J/g) and 231.93 °C (tin, 56.57 J/g, NBS SRM 2220) on heating, crystallisation on cooling.
 Run simulateDsc(unsigned seed = 1);
 struct SimPeak { double centre, enthalpy; };   // °C, J/g (endothermic positive)
 QVector<SimPeak> simulatedDscHeatingPeaks();

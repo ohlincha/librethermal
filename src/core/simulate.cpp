@@ -94,7 +94,9 @@ Run simulateMixture(const QString &name, const SimMixture &m, unsigned seed) {
     return r;
 }
 
-QVector<SimPeak> simulatedDscHeatingPeaks() { return {{156.6, 14.3}, {231.9, 30.2}}; }
+// tin: NBS SRM 2220 certificate (1985), melting temperature 505.08 ± 0.39 K (231.93 °C), enthalpy of fusion 56.57 ± 0.10 J/g;
+// each metal is half of the mass, so half of its J/g per gram of sample
+QVector<SimPeak> simulatedDscHeatingPeaks() { return {{156.6, 14.3}, {231.93, 28.285}}; }
 
 Run simulateDsc(unsigned seed) {
     Run r;
@@ -109,7 +111,7 @@ Run simulateDsc(unsigned seed) {
     const double ramp = (T1 - T0) / beta;
     const QVector<SimPeak> melt = simulatedDscHeatingPeaks();
     const double meltSigma[] = {1.2, 1.4};
-    const SimPeak cryst[] = {{152, 14.3}, {203, 30.2}};   // on cooling, exothermic, below the melting points
+    const SimPeak cryst[] = {{152, 14.3}, {203, 28.285}};   // on cooling, exothermic, below the melting points
     const double crystSigma[] = {1.0, 1.2};
     for (double t = 0; t <= hold + 2 * ramp + 1e-9; t += 0.5) {
         double T, b;   // temperature, signed rate (K/s)
