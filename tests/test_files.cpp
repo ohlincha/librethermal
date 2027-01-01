@@ -34,7 +34,17 @@ double minutesAt(int i) { return i / 10.0; }
 
 QByteArray num(double v, int prec) { return QByteArray::number(v, 'f', prec); }
 
-// a value missing in some rows: an empty cell, "NaN"
+// A value missing in some rows (an empty cell, "NaN") and short numeric records: read as 0.1.9 did. Such a row is no
+// measurement and ends a block (a segment from the file). These tests pin that behaviour.
+QByteArray csvOxalate(const QByteArray &header, std::function<QByteArray(int)> row) {
+    QByteArray f = header + "\n";
+    for (int i = 0; i < kPoints; ++i) f += row(i) + "\n";
+    return f;
+}
+QByteArray oxalateRow(int i, const char *sep = ",") {
+    return num(minutesAt(i), 2) + sep + num(tempAt(i), 2) + sep + num(oxalateMg(tempAt(i)), 5);
+}
+
 void testMissingValues() {
     {   // comma-separated; the derivative is empty in two rows and NaN in one, the temperature is missing in one
         QByteArray f = "Time (min),Temperature (°C),Weight (mg),Deriv. Weight (%/°C)\n";
@@ -46,12 +56,10 @@ void testMissingValues() {
         Run r;
         QString err;
         check(readTextData(f, "gaps", &r, &err), "csv with gaps read");
-        check(r.size() == kPoints - 1, "only the row without temperature left out", r.size(), kPoints - 1);
-        check(r.segments.size() == 1 && r.segments[0].type == SegmentType::Heating, "one heating segment, not split at the gaps", r.segments.size());
-        check(!r.notes.filter(QStringLiteral("left out")).isEmpty(), "the left-out row is mentioned");
-        if (r.size() == kPoints - 1) near(r.temp[600], tempAt(601), 1e-9, "points after the gap in place");
+        check(r.size() == kPoints - 4, "csv with gaps: the four rows left out", r.size(), kPoints - 4);
+        check(r.segments.size() == 5, "csv with gaps: each gap ends a block", r.segments.size());
     }
-    {   // whitespace-separated: a missing value shortens the row, which cannot be placed; left out
+    {   // whitespace-separated: a missing value shortens the row; left out, ends the block
         QByteArray f = "Time (min)  Temperature (°C)  Weight (mg)\n";
         for (int i = 0; i < kPoints; ++i)
             f += num(minutesAt(i), 2) + "  " + (i == 300 ? QByteArray() : num(tempAt(i), 2)) + "  " + num(oxalateMg(tempAt(i)), 5) + "\n";
@@ -59,37 +67,34 @@ void testMissingValues() {
         QString err;
         check(readTextData(f, "ws", &r, &err), "whitespace with a gap read");
         check(r.size() == kPoints - 1, "whitespace: the short row left out", r.size(), kPoints - 1);
-        // the short row ends a block, as in 0.1.9: it cannot be told from a short record between two blocks
+        check(r.segments.size() == 2, "whitespace: the short row ends a block", r.segments.size());
     }
-}
-
-QByteArray csvOxalate(const QByteArray &header, std::function<QByteArray(int)> row) {
-    QByteArray f = header + "\n";
-    for (int i = 0; i < kPoints; ++i) f += row(i) + "\n";
-    return f;
-}
-
-// missing values where the table starts, in every row, in a two-column table; a short numeric record between blocks
-void testMissingValuesMore() {
-    {   // the derivative is not defined at the first point
-        const QByteArray f = csvOxalate("Time (min),Temperature (°C),Weight (mg),DTG (%/min)", [](int i) {
-            return num(minutesAt(i), 2) + "," + num(tempAt(i), 2) + "," + num(oxalateMg(tempAt(i)), 5) + (i == 0 ? ",NaN" : ",-0.1");
+    {   // the derivative is not defined at the first point: that row is taken for the header, the file is not read
+        const QByteArray f = csvOxalate("Time (min),Temperature (°C),Weight (mg),DTG (%/min)",
+                                        [](int i) { return oxalateRow(i) + (i == 0 ? ",NaN" : ",-0.1"); });
+        Run r;
+        QString err;
+        check(!readTextData(f, "first", &r, &err) && r.size() == 0, "first row with NaN: not read", r.size());
+    }
+    {   // the derivative column is never filled: no rows of numbers
+        const QByteArray f = csvOxalate("Time (min),Temperature (°C),Weight (mg),DTG (%/min)", [](int i) { return oxalateRow(i) + ",NaN"; });
+        Run r;
+        QString err;
+        check(!readTextData(f, "allnan", &r, &err) && r.size() == 0, "NaN in every row: not read", r.size());
+    }
+    {   // the same column empty in every row: the rows have three cells, the header four
+        const QByteArray f = csvOxalate("Time (min),Temperature (°C),Weight (mg),DTG (%/min)", [](int i) { return oxalateRow(i) + ","; });
+        Run r;
+        QString err;
+        check(!readTextData(f, "allempty", &r, &err) && r.size() == 0, "empty column in every row: not read", r.size());
+    }
+    {   // tab-separated, an empty column between time and temperature
+        const QByteArray f = csvOxalate("Time (min)\tAux\tTemperature (°C)\tWeight (mg)", [](int i) {
+            return num(minutesAt(i), 2) + "\t\t" + num(tempAt(i), 2) + "\t" + num(oxalateMg(tempAt(i)), 5);
         });
         Run r;
         QString err;
-        check(readTextData(f, "first", &r, &err), "first row with NaN: read");
-        check(r.size() == kPoints, "first row with NaN: all points", r.size(), kPoints);
-        check(r.segments.size() == 1, "first row with NaN: one segment", r.segments.size());
-    }
-    {   // the derivative column is never filled
-        const QByteArray f = csvOxalate("Time (min),Temperature (°C),Weight (mg),DTG (%/min)", [](int i) {
-            return num(minutesAt(i), 2) + "," + num(tempAt(i), 2) + "," + num(oxalateMg(tempAt(i)), 5) + ",NaN";
-        });
-        Run r;
-        QString err;
-        check(readTextData(f, "allnan", &r, &err), "NaN in every row: read");
-        check(r.size() == kPoints, "NaN in every row: all points", r.size(), kPoints);
-        check(r.mass.size() == kPoints && r.time.size() == kPoints, "NaN in every row: mass and time");
+        check(!readTextData(f, "tabgap", &r, &err) && r.size() == 0, "empty tab column: not read", r.size());
     }
     {   // two columns: the mass missing in one row ("NaN") and empty in another ("50,")
         const QByteArray f = csvOxalate("Temperature (°C),Weight (mg)", [](int i) {
@@ -100,12 +105,12 @@ void testMissingValuesMore() {
         QString err;
         check(readTextData(f, "two", &r, &err), "two columns with gaps: read");
         check(r.size() == kPoints - 2, "two columns: the two rows left out", r.size(), kPoints - 2);
-        check(r.segments.size() == 1, "two columns: not split at the gaps", r.segments.size());
+        check(r.segments.size() == 3, "two columns: each gap ends a block", r.segments.size());
     }
-    {   // a short numeric record between two blocks (the next block's number and size) still ends the block
+    for (const char *record : {"2,300\n", "2,300,\n"}) {   // a short numeric record between two blocks, padded or not
         QByteArray f = "Time (min),Temperature (°C),Weight (mg)\n";
-        for (int i = 0; i < 300; ++i) f += num(minutesAt(i), 2) + "," + num(tempAt(i), 2) + "," + num(oxalateMg(tempAt(i)), 5) + "\n";
-        f += "2,300\n";
+        for (int i = 0; i < 300; ++i) f += oxalateRow(i) + "\n";
+        f += record;
         for (int i = 0; i < 300; ++i) f += num(30 + minutesAt(i), 2) + "," + num(tempAt(300 + i), 2) + "," + num(oxalateMg(tempAt(300 + i)), 5) + "\n";
         Run r;
         QString err;
@@ -113,7 +118,26 @@ void testMissingValuesMore() {
         check(r.size() == 600, "block record: the record is no point", r.size(), 600);
         check(r.segments.size() == 2, "block record: two segments", r.segments.size());
     }
-    {   // mass loss in %: a last row without temperature, left out, does not decide the sign
+    {   // a padded record with an optional derivative column: no point either
+        QByteArray f = "Time (min),Temperature (°C),Weight (mg),DTG (%/min)\n";
+        for (int i = 0; i < 300; ++i) f += oxalateRow(i) + ",-0.1\n";
+        f += "2,3,\n";
+        for (int i = 300; i < 600; ++i) f += oxalateRow(i) + ",-0.1\n";
+        Run r;
+        QString err;
+        check(readTextData(f, "record4", &r, &err), "padded record: read");
+        check(r.size() == 600, "padded record: no point", r.size(), 600);
+        check(r.segments.size() == 2, "padded record: two segments", r.segments.size());
+        if (r.size() == 600) near(r.temp[300], tempAt(300), 1e-9, "padded record: points after it in place");
+    }
+    {   // numeric records with empty cells above the header are no table
+        const QByteArray f = "Sample batch\n1,,\n2,,\n" + csvOxalate("Time (min),Temperature (°C),Weight (mg)", [](int i) { return oxalateRow(i); });
+        Run r;
+        QString err;
+        check(readTextData(f, "meta", &r, &err), "numeric metadata: read");
+        check(r.size() == kPoints, "numeric metadata: all points", r.size(), kPoints);
+    }
+    {   // mass loss in %: a last row without temperature is no row and does not decide the sign
         const QByteArray f = csvOxalate("Time (min),Temperature (°C),Mass Loss (%)", [](int i) {
             return num(minutesAt(i), 2) + "," + num(tempAt(i), 2) + "," + num(-(100 - oxalateMg(tempAt(i)) * 10), 4);
         }) + num(minutesAt(kPoints), 2) + ",,0\n";
@@ -125,30 +149,31 @@ void testMissingValuesMore() {
     }
 }
 
-// columns: a duration in hours beside the time, a temperature difference with its qualifier in brackets
+// columns: a duration beside the time (unit "hr", "min."), is not the time
 void testColumns() {
-    const QByteArray f = csvOxalate("Hold Duration (hr),Time (s),Temperature (°C),Weight (mg)", [](int i) {
-        return "1," + num(minutesAt(i) * 60, 1) + "," + num(tempAt(i), 2) + "," + num(oxalateMg(tempAt(i)), 5);
-    });
-    Run r;
-    QString err;
-    check(readTextData(f, "hold", &r, &err), "hold duration: read");
-    check(r.size() == kPoints && r.time.size() == kPoints, "hold duration: all points with time", r.time.size(), kPoints);
-    if (r.time.size() == kPoints) near(r.time[100], minutesAt(100) * 60, 1e-6, "hold duration: time from Time (s)");
+    for (const char *hold : {"Hold Duration (hr)", "Hold Duration (min.)"}) {
+        const QByteArray f = csvOxalate(QByteArray(hold) + ",Time (s),Temperature (°C),Weight (mg)", [](int i) {
+            return "5," + num(minutesAt(i) * 60, 1) + "," + num(tempAt(i), 2) + "," + num(oxalateMg(tempAt(i)), 5);
+        });
+        Run r;
+        QString err;
+        check(readTextData(f, "hold", &r, &err), hold);
+        check(r.size() == kPoints && r.time.size() == kPoints, "hold duration: all points with time", r.time.size(), kPoints);
+        if (r.time.size() == kPoints) near(r.time[100], minutesAt(100) * 60, 1e-6, hold);
+    }
 }
 
-// a file that only begins like a TA Q series text export is an ordinary table
+// files that begin like a TA Q series text export are ordinary tables; a real such export is not read (as 0.1.9)
 void testNotTaText() {
-    const QByteArray f = "EXPORT\nVERSION 1.0\nStartOfData\n" + csvOxalate("Time (min),Temperature (°C),Weight (mg)", [](int i) {
-        return num(minutesAt(i), 2) + "," + num(tempAt(i), 2) + "," + num(oxalateMg(tempAt(i)), 5);
-    });
-    Run r;
-    QString err;
-    check(readTextData(f, "export", &r, &err), "begins like a TA text export: read as a table");
-    check(r.size() == kPoints, "begins like a TA text export: all points", r.size(), kPoints);
+    const QByteArray table = csvOxalate("Time (min),Temperature (°C),Weight (mg)", [](int i) { return oxalateRow(i); });
+    for (const QByteArray pre : {QByteArray("EXPORT\nVERSION 1.0\nStartOfData\n"),
+                                 QByteArray("EXPORT\nVERSION 1.0\nNsig 3\nSig1 Time (min)\nSig2 Temperature (°C)\nSig3 Weight (mg)\nStartOfData\n")}) {
+        Run r;
+        QString err;
+        check(readTextData(pre + table, "export", &r, &err), "begins like a TA text export: read as a table");
+        check(r.size() == kPoints, "begins like a TA text export: all points", r.size(), kPoints);
+    }
 }
-
-// encodings: UTF-16 without a byte order mark
 void testEncodings() {
     const QString text = QString::fromUtf8(csvOxalate("Time (min)\tTemperature (°C)\tWeight (mg)", [](int i) {
         return num(minutesAt(i), 2) + "\t" + num(tempAt(i), 2) + "\t" + num(oxalateMg(tempAt(i)), 5);
@@ -200,7 +225,8 @@ void testUnits() {
 
 // a temperature difference (SDT) is not the temperature
 void testTemperatureDifference() {
-    for (const char *dt : {"Temperature Difference (°C)", "Temperature Difference (°C/mg)", "Temperature (Difference) (°C)"}) {
+    for (const char *dt : {"Temperature Difference (°C)", "Temperature Difference (°C/mg)", "Temperature (Difference) (°C)",
+                           "DeltaT (°C)", "Delta T (°C)", "ΔT (°C)"}) {
         const QByteArray f = csvOxalate(QByteArray("Time (min),") + dt + ",Temperature (°C),Weight (mg)", [](int i) {
             return num(minutesAt(i), 2) + ",0.05," + num(tempAt(i), 2) + "," + num(oxalateMg(tempAt(i)), 5);
         });
@@ -212,8 +238,8 @@ void testTemperatureDifference() {
     }
 }
 
-// the text export of the TA Instruments Q series software: the data file's header, StartOfData, tab-separated rows with
-// marker rows (negative whole time)
+// the text export of the TA Instruments Q series software (header, StartOfData, tab-separated rows with marker rows)
+// is not read, as in 0.1.9
 QByteArray taText(bool wide) {
     QStringList l{"CLOSED", "VERSION\t2.0", "Language\tEnglish", "Instrument\tTGA Q500 V0.0 Build 0", "Module\tTGA",
                   "Sample\tcalcium oxalate monohydrate", "Size\t10.0000\tmg", "Xcomment\tGas1: Nitrogen", "Xcomment\tGas2: Air",
@@ -233,15 +259,7 @@ void testTaTextExport() {
     for (bool wide : {true, false}) {
         Run r;
         QString err;
-        check(readTextData(taText(wide), "ta", &r, &err), wide ? "TA text export (UTF-16) read" : "TA text export (ANSI) read");
-        if (!err.isEmpty() && r.size() == 0) std::printf("  said: %s\n", qUtf8Printable(err));
-        check(r.size() == kPoints, "TA text: marker rows left out", r.size(), kPoints);
-        if (r.size() != kPoints) continue;
-        near(r.temp.first(), 30, 1e-9, "TA text: first temperature");
-        near(r.time.last(), minutesAt(kPoints - 1) * 60, 1e-6, "TA text: minutes to s");
-        near(r.mass.first(), oxalateMg(30), 1e-5, "TA text: weight");
-        near(r.sampleMass, 10, 1e-9, "TA text: Size is the sample mass");
-        check(r.segments.size() == 1 && r.segments[0].atmosphere == Atmosphere::Inert, "TA text: gas 1 (nitrogen) selected", r.segments.size());
+        check(!readTextData(taText(wide), "ta", &r, &err) && r.size() == 0, "TA text export: not read", r.size());
     }
 }
 
@@ -293,7 +311,6 @@ void testRoundTrip() {
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     testMissingValues();
-    testMissingValuesMore();
     testColumns();
     testNotTaText();
     testEncodings();

@@ -76,7 +76,7 @@ QString decode(const QByteArray &bytes) {
 }
 
 // splits one line; quotes protect separators; ' ' means any run of whitespace
-QStringList split(const QString &line, QChar sep, int *rawFields = nullptr) {
+QStringList split(const QString &line, QChar sep) {
     QStringList out;
     if (sep == u' ') {
         static const QRegularExpression ws(QStringLiteral("\\s+"));
@@ -92,7 +92,6 @@ QStringList split(const QString &line, QChar sep, int *rawFields = nullptr) {
         out << cur;
     }
     for (QString &f : out) f = f.trimmed();
-    if (rawFields) *rawFields = int(out.size());   // before the trailing empty cells are dropped
     while (!out.isEmpty() && out.last().isEmpty()) out.removeLast();
     return out;
 }
@@ -122,29 +121,6 @@ struct Format {
     int fields = 0, lines = 0;
 };
 
-bool missingCell(const QString &f) {
-    static const QRegularExpression missing(QStringLiteral(R"(^(|[-+]?nan|[-+]?inf(inity)?|n/?a|#n/a|-{1,3})$)"), QRegularExpression::CaseInsensitiveOption);
-    return missing.match(f).hasMatch();
-}
-
-// A data row with a value missing (an empty cell, "NaN", "-"): 1 with NaN in its place (the trailing empty cells the
-// split drops are added), 0 when it is no such row. It must have all the table's cells: a shorter row ("2,5", a block's
-// number and size; a whitespace-separated row, whose columns shift) ends a block.
-int gappedRow(const QStringList &fields, int rawFields, const Format &fmt, QVector<double> *vals) {
-    if (rawFields != fmt.fields || fields.size() > fmt.fields) return 0;
-    vals->clear();
-    int numbers = 0;
-    for (const QString &f : fields) {
-        double v;
-        if (number(f, fmt.decComma, &v)) *vals << v, ++numbers;
-        else if (missingCell(f)) *vals << NAN;
-        else return 0;
-    }
-    if (numbers < 1) return 0;
-    while (vals->size() < fmt.fields) *vals << NAN;
-    return numbers == fmt.fields ? 0 : 1;
-}
-
 // the separator and decimal mark under which most lines are rows of numbers with one common number of fields
 Format guessFormat(const QStringList &lines) {
     const Format candidates[] = {{u'\t', false}, {u';', false}, {u',', false}, {u' ', false},
@@ -155,27 +131,6 @@ Format guessFormat(const QStringList &lines) {
         for (const QString &l : lines) {
             const QStringList fl = split(l, f.sep);
             if (numericFields(fl, f.decComma)) ++count[int(fl.size())];
-        }
-        for (auto [n, c] : count)
-            if (c > f.lines || (c == f.lines && n > f.fields)) f.lines = c, f.fields = n;
-        if (f.lines > best.lines) best = f;
-    }
-    if (best.lines >= 5) return best;
-    // too few complete rows: rows with a value missing ("NaN" in a column that is never filled) count, too
-    for (Format f : candidates) {
-        f.fields = f.lines = 0;
-        std::map<int, int> count;
-        for (const QString &l : lines) {
-            int raw = 0, numbers = 0;
-            const QStringList fl = split(l, f.sep, &raw);
-            if (raw < 2) continue;
-            bool cells = true;
-            for (const QString &x : fl) {
-                double v;
-                if (number(x, f.decComma, &v)) ++numbers;
-                else if (!missingCell(x)) cells = false;
-            }
-            if (cells && numbers >= 2) ++count[raw];
         }
         for (auto [n, c] : count)
             if (c > f.lines || (c == f.lines && n > f.fields)) f.lines = c, f.fields = n;
@@ -285,7 +240,8 @@ bool has(const QString &s, std::initializer_list<const char *> words) {
 }
 
 bool isDifference(const QString &name) {
-    static const QRegularExpression difference(QStringLiteral(R"(differen|\bdelta\b|δ)"));
+    // "Temperature Difference", "Delta T", "DeltaT", "ΔT" (lower case here)
+    static const QRegularExpression difference(QStringLiteral(R"(differen|\bdelta\b|\bdelta ?t\b|δ)"));
     return difference.match(name).hasMatch();
 }
 
@@ -409,9 +365,7 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
     *run = Run{};
     run->name = name;
     run->format = QStringLiteral("text");
-    const QString text = decode(bytes);
-    if (isTaQSeriesText(text)) return readTaQSeriesText(text, name, run, error);
-    const QStringList lines = text.split(QRegularExpression(QStringLiteral("\r\n|\r|\n")));
+    const QStringList lines = decode(bytes).split(QRegularExpression(QStringLiteral("\r\n|\r|\n")));
     const Format fmt = guessFormat(lines);
     auto fail = [&](const QString &why) {
         if (error) *error = why;
@@ -427,24 +381,9 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
     bool inData = false;
     QVector<double> vals;
     Atmosphere atm = Atmosphere::Unknown;
-    // 2: a complete row of numbers, 1: a row with a value missing, 0: no data row
-    auto rowAt = [&](int i, QVector<double> *v) {
-        int raw = 0;
-        const QStringList fl = split(lines[i], fmt.sep, &raw);
-        if (fl.size() == fmt.fields && numericFields(fl, fmt.decComma, v)) return 2;
-        return gappedRow(fl, raw, fmt, v);
-    };
-    QVector<double> next;
     for (int i = 0; i < lines.size(); ++i) {
-        const int kind = rowAt(i, &vals);
-        bool gapped = kind == 1 && inData;
-        if (kind == 1 && !inData) {   // the first row of a block may lack a value (a derivative): the next line is a row
-            int j = i + 1;
-            while (j < lines.size() && lines[j].trimmed().isEmpty()) ++j;
-            gapped = j < lines.size() && rowAt(j, &next) > 0;
-        }
-        if (kind == 2 || gapped) {
-            // a row with an empty cell or "NaN" is not the end of a block; kept with NaN where the value is missing
+        const QStringList fl = split(lines[i], fmt.sep);
+        if (fl.size() == fmt.fields && numericFields(fl, fmt.decComma, &vals)) {
             if (first < 0) first = i;
             rows << vals;
             block << blockNo;
@@ -500,10 +439,9 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
         role[c] = roleOf(bare[c], code[c]);
         // "Temperature (Difference) (°C)": the qualifier in brackets is not in the bare name
         if (role[c] == Role::Temp && isDifference(names[c].toLower())) role[c] = Role::None;
-        // a time unit written out ("hr", "mins") makes a time column only under a time name ("Hold Duration (hr)" is none)
+        // a time unit written out ("hr", "mins", "min.") makes a time column only under a time name ("Hold Duration (hr)" is none)
         if (role[c] == Role::Time && !has(bare[c], {"time", "zeit"}) && bare[c] != QStringLiteral("t")) {
-            QString u0 = u.toLower().remove(u' ');
-            if (u0.endsWith(u'.')) u0.chop(1);
+            const QString u0 = u.toLower().remove(u' ');
             if (!QStringList{"s", "sec", "min", "h", "ms"}.contains(u0)) role[c] = Role::None;
         }
         switch (role[c]) {
@@ -538,12 +476,6 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
             run->notes << QStringLiteral("Time unit not given; minutes assumed.");
         }
     }
-    // a row that is left out below (a value missing in a column used) says nothing about the mass convention either
-    auto complete = [&](const QVector<double> &v) {
-        for (int c : {iT, iTime, iMass, iHf, iSeg})
-            if (c >= 0 && !std::isfinite(v[c])) return false;
-        return true;
-    };
     double massScale = 1, massOffset = 0, massSign = 1;
     if (iMass >= 0) {
         const QString u = code[iMass];
@@ -555,7 +487,7 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
         if (run->massPercent && has(bare[iMass], {"loss", "verlust"})) {
             // a cumulative loss counts up from 0: mass = 100 − loss (a signed column, going negative, is a change)
             double last = 0;
-            for (const QVector<double> &v : rows) if (complete(v)) last = v[iMass];
+            for (const QVector<double> &v : rows) last = v[iMass];
             if (last < 0) {
                 massOffset = 100;
                 run->notes << QStringLiteral("Mass loss in % given with a sign (negative = loss); 100 % added.");
@@ -570,7 +502,7 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
             // a change or loss in mg: the mass needs the sample mass from the header
             const bool loss = has(bare[iMass], {"loss", "verlust"});
             double last = 0;
-            for (const QVector<double> &v : rows) if (complete(v)) last = v[iMass];
+            for (const QVector<double> &v : rows) last = v[iMass];
             if (run->sampleMass > 0) {
                 massOffset = run->sampleMass;
                 massSign = loss && last >= 0 ? -1 : 1;
@@ -604,13 +536,8 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
     if (iDtg >= 0) run->dtgUnit = units[iDtg].isEmpty() ? QString(names[iDtg]).section(u'(', 1).remove(u')') : units[iDtg];
 
     QVector<int> segIds;
-    int gaps = 0;
     for (int r = 0; r < rows.size(); ++r) {
         const QVector<double> &v = rows[r];
-        if (!complete(v)) {
-            ++gaps;
-            continue;
-        }
         run->temp << (v[iT] + tOff) * tScale;
         if (iTime >= 0) run->time << v[iTime] * timeScale;
         if (iMass >= 0) run->mass << massSign * v[iMass] * massScale + massOffset;
@@ -618,8 +545,6 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
         if (iDtg >= 0) run->dtgFile << v[iDtg];
         segIds << (iSeg >= 0 ? int(v[iSeg]) : block[r]);
     }
-    if (gaps > 0) run->notes << QStringLiteral("%1 rows with a value missing left out.").arg(gaps);
-    if (run->size() < 5) return fail(QStringLiteral("No table of numbers found in %1.").arg(name));
     if (iMass >= 0 && !run->massPercent && !(run->sampleMass > 0)) {
         run->sampleMass = run->mass.first();
         run->notes << QStringLiteral("Sample mass not in the header; the first mass (%1 mg) used.").arg(run->sampleMass, 0, 'f', 3);

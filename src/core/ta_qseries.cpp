@@ -6,7 +6,6 @@
 #include <QtEndian>
 #include <algorithm>
 #include <cstring>
-#include <functional>
 
 namespace thermal {
 
@@ -135,23 +134,51 @@ struct Header {
     }
 };
 
+}  // namespace
 
-// The columns the header names, and their units.
-struct Columns {
-    int cols = 0, iTemp = -1, iMass = -1, iHeat = -1;
+bool isTaQSeries(const QByteArray &bytes) {
+    const bool wide = hasUtf16Mark(bytes);
+    if (!wide && !bytes.startsWith("CLOSED")) return false;
+    const qsizetype end = wide ? headerEnd(bytes) : -1;
+    const qsizetype n = end >= 0 ? end : std::min<qsizetype>(bytes.size(), kMaxHeaderBytes);
+    const QString head = wide ? utf16(bytes.constData() + 2, n - 2) : QString::fromLatin1(bytes.constData(), n);
+    static const QRegularExpression start(QStringLiteral(R"(^[A-Z]+[ \t]*\r?\nVERSION[ \t]+\S)"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression text(QStringLiteral(R"(^StartOfData)"),
+                                         QRegularExpression::CaseInsensitiveOption | QRegularExpression::MultilineOption);
+    return start.match(head).hasMatch() && !text.match(head).hasMatch();
+}
+
+bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QString *error) {
+    *run = Run{};
+    auto fail = [&](const QString &why) {
+        *run = Run{};
+        if (error) *error = why;
+        return false;
+    };
+    auto damaged = [&](const QString &what) {
+        return fail(QStringLiteral("%1 is damaged or has an unknown layout: %2.").arg(name, what));
+    };
+    if (!isTaQSeries(bytes)) return fail(QStringLiteral("%1 is not a TA Instruments Q series data file.").arg(name));
+    const bool wide = hasUtf16Mark(bytes);
+    const qsizetype end = wide ? headerEnd(bytes) : -1;
+    const qsizetype headBytes = end >= 0 ? end : std::min<qsizetype>(bytes.size(), kMaxHeaderBytes);
+    const QStringList lines = (wide ? utf16(bytes.constData() + 2, headBytes - 2) : QString::fromLatin1(bytes.constData(), headBytes)).split(lineEnd());
+
+    const QString version = lines[1].trimmed().mid(7).trimmed();
+    if (!wide) return fail(QStringLiteral("%1 is a TA Instruments data file of a kind that cannot be read (its header is not UTF-16).").arg(name));
+    if (version != QStringLiteral("2.0"))
+        return fail(QStringLiteral("%1 is a TA Instruments data file of a version that cannot be read (%2; only 2.0 is known).").arg(name, version.left(20)));
+    if (lines[0].trimmed() != QStringLiteral("CLOSED"))
+        return fail(QStringLiteral("%1 was not closed by the instrument software (its state is \"%2\"), so the run may be incomplete.").arg(name, lines[0].trimmed().left(20)));
+    if (end < 0) return fail(QStringLiteral("%1 is incomplete: it ends inside the header.").arg(name));
+
+    const Header h(lines);
+    if (!h.problem.isEmpty()) return damaged(QStringLiteral("the header %1").arg(h.problem));
+
+    // the columns
+    const int cols = h.nsig;
     QVector<Signal> sig;
-    QStringList unknownUnits;
-    double timeScale = 0, massScale = 1, hfScale = 1;
-    bool kelvin = false, fahrenheit = false;
-};
-
-// Empty when the columns can be read; otherwise why not, and whether the file is damaged (else only unreadable).
-QString columnsOf(const Header &h, const QString &name, Columns *out, bool *damaged) {
-    Columns &k = *out;
-    *damaged = false;
-    const int cols = k.cols = h.nsig;
-    QVector<Signal> &sig = k.sig;
-    for (int c = 1; c <= cols; ++c) sig << signalOf(h.signalText[c]);
+    for (int k = 1; k <= cols; ++k) sig << signalOf(h.signalText[k]);
     auto column = [&](std::initializer_list<const char *> names) {
         for (const char *n : names)
             for (int c = 0; c < cols; ++c)
@@ -159,12 +186,12 @@ QString columnsOf(const Header &h, const QString &name, Columns *out, bool *dama
         return -1;
     };
     // two weights (mg and %) or two heat flows (mW and W/g): the first listed, unless only a later one has a unit we know
-    const int iTemp = k.iTemp = column({"sample temperature", "temperature"});
-    int &iMass = k.iMass, &iHeat = k.iHeat;
+    const int iTemp = column({"sample temperature", "temperature"});
+    int iMass = -1, iHeat = -1;
     auto heatScale = [](const QString &u) {
         return u == QStringLiteral("mW") || u == QStringLiteral("W/g") ? 1.0 : u == QStringLiteral("W") ? 1e3 : u == QStringLiteral("uW") ? 1e-3 : 0.0;
     };
-    QStringList &unknownUnits = k.unknownUnits;
+    QStringList unknownUnits;
     for (int c = 0; c < cols; ++c) {
         if (sig[c].name == QStringLiteral("weight")) {
             if (toMg(sig[c].unit) == 0 && sig[c].unit != QStringLiteral("%")) unknownUnits << sig[c].text;
@@ -174,72 +201,79 @@ QString columnsOf(const Header &h, const QString &name, Columns *out, bool *dama
             else if (iHeat < 0) iHeat = c;
         }
     }
-    if (sig[0].name != QStringLiteral("time")) {
-        *damaged = true;
-        return QStringLiteral("its first signal is \"%1\", not the time").arg(sig[0].text.left(40));
-    }
+    if (sig[0].name != QStringLiteral("time")) return damaged(QStringLiteral("its first signal is \"%1\", not the time").arg(sig[0].text.left(40)));
     const QString tu = sig[0].unit;
-    k.timeScale = tu == QStringLiteral("min") ? 60 : tu == QStringLiteral("s") || tu == QStringLiteral("sec") ? 1 : tu == QStringLiteral("h") || tu == QStringLiteral("hr") ? 3600 : 0;
-    if (k.timeScale == 0) return QStringLiteral("The unit of \"%1\" in %2 is not known.").arg(sig[0].text.left(40), name);
-    if (iTemp < 0) return QStringLiteral("%1 has no temperature signal.").arg(name);
+    const double timeScale = tu == QStringLiteral("min") ? 60 : tu == QStringLiteral("s") || tu == QStringLiteral("sec") ? 1 : tu == QStringLiteral("h") || tu == QStringLiteral("hr") ? 3600 : 0;
+    if (timeScale == 0) return fail(QStringLiteral("The unit of \"%1\" in %2 is not known.").arg(sig[0].text.left(40), name));
+    if (iTemp < 0) return fail(QStringLiteral("%1 has no temperature signal.").arg(name));
     const QString Tu = sig[iTemp].unit;
-    const bool celsius = Tu == QStringLiteral("°C");
-    k.kelvin = Tu == QStringLiteral("K") || Tu == QStringLiteral("°K"), k.fahrenheit = Tu == QStringLiteral("°F");
-    if (!celsius && !k.kelvin && !k.fahrenheit) return QStringLiteral("The unit of \"%1\" in %2 is not known.").arg(sig[iTemp].text.left(40), name);
+    const bool celsius = Tu == QStringLiteral("°C"), kelvin = Tu == QStringLiteral("K") || Tu == QStringLiteral("°K"), fahrenheit = Tu == QStringLiteral("°F");
+    if (!celsius && !kelvin && !fahrenheit) return fail(QStringLiteral("The unit of \"%1\" in %2 is not known.").arg(sig[iTemp].text.left(40), name));
     if (iMass < 0 && iHeat < 0)
-        return unknownUnits.isEmpty() ? QStringLiteral("%1 has no weight and no heat flow signal.").arg(name)
-                                      : QStringLiteral("The unit of \"%1\" in %2 is not known.").arg(unknownUnits.first().left(40), name);
-    k.massScale = iMass >= 0 && sig[iMass].unit != QStringLiteral("%") ? toMg(sig[iMass].unit) : 1;
-    k.hfScale = iHeat >= 0 ? heatScale(sig[iHeat].unit) : 1;
-    return {};
-}
+        return fail(unknownUnits.isEmpty() ? QStringLiteral("%1 has no weight and no heat flow signal.").arg(name)
+                                           : QStringLiteral("The unit of \"%1\" in %2 is not known.").arg(unknownUnits.first().left(40), name));
 
-// One row of values: a measured point is added to the run, a marker row (negative whole time, zeros after the second
-// column) counted. Empty when fine, otherwise what is wrong with the row.
-struct Rows {
+    // the data: one byte with the number of columns, then the rows
+    const char *data = bytes.constData();
+    const qsizetype dataStart = end + 2;
+    if (dataStart >= bytes.size()) return fail(QStringLiteral("%1 is incomplete: it holds no data after the header.").arg(name));
+    if (const int stored = quint8(data[dataStart]); stored != cols)
+        return damaged(QStringLiteral("the header lists %1 signals, the data have %2").arg(cols).arg(stored));
+    const qsizetype rowBytes = qsizetype(cols) * 4, rowStart = dataStart + 1, rowCount = (bytes.size() - rowStart) / rowBytes;
+    const double massScale = iMass >= 0 && sig[iMass].unit != QStringLiteral("%") ? toMg(sig[iMass].unit) : 1;
+    const double hfScale = iHeat >= 0 ? heatScale(sig[iHeat].unit) : 1;
+    auto badRow = [&](qsizetype r, const QString &what) { return damaged(QStringLiteral("row %1").arg(r + 1) + what); };
+    bool ended = false;
+    qsizetype after = 0;
     int markers = 0;
     QVector<int> gasesMarked;
     double previous = 0;
-};
-QString addRow(const std::function<double(int)> &v, const Columns &k, Rows *rows, Run *run, bool *marker) {
-    const double t = v(0);
-    bool finite = true, restZero = true;
-    for (int c = 0; c < k.cols; ++c) {
-        const double x = v(c);
-        finite = finite && std::isfinite(x);
-        if (c >= 2 && x != 0) restZero = false;
+    for (qsizetype r = 0; r < rowCount && !ended; ++r) {
+        const char *p = data + rowStart + r * rowBytes;
+        const double t = f32(p);
+        bool finite = true, restZero = true;
+        for (int c = 0; c < cols; ++c) {
+            const float v = f32(p + 4 * c);
+            finite = finite && std::isfinite(v);
+            if (c >= 2 && v != 0) restZero = false;
+        }
+        if (!finite) return badRow(r, QStringLiteral(" holds a value that is not a number"));
+        if (t < 0) {   // not a measured point: a marker (gas switched, storage off, end of the data)
+            if (t != std::floor(t) || !restZero) return badRow(r, QStringLiteral(" has a negative time"));
+            const double value = f32(p + 4);
+            ended = t == kEndMarker;
+            if (ended && value != kStepRecordBytes) return badRow(r, QStringLiteral(" ends the data in an unknown way"));
+            if (t == kGasMarker && value >= 1 && value <= 9 && !gasesMarked.contains(int(value))) gasesMarked << int(value);
+            after = rowStart + (r + 1) * rowBytes;
+            if (!ended) ++markers;
+            continue;
+        }
+        if (t < previous) return badRow(r, QStringLiteral(" goes back in time"));
+        previous = t;
+        const double raw = f32(p + 4 * iTemp);
+        const double T = kelvin ? raw - 273.15 : fahrenheit ? (raw - 32) / 1.8 : raw;
+        if (T < -273.15 || T > 3000) return badRow(r, QStringLiteral(" has an impossible temperature"));
+        run->time << t * timeScale;
+        run->temp << T;
+        if (iMass >= 0) run->mass << f32(p + 4 * iMass) * massScale;
+        if (iHeat >= 0) run->heatFlow << f32(p + 4 * iHeat) * hfScale;
     }
-    *marker = false;
-    if (!finite) return QStringLiteral(" holds a value that is not a number");
-    if (t < 0) {   // not a measured point: a marker (gas switched, storage off, end of the data)
-        if (t != std::floor(t) || !restZero) return QStringLiteral(" has a negative time");
-        *marker = true;
-        const double value = v(1);
-        if (t == kGasMarker && value >= 1 && value <= 9 && !rows->gasesMarked.contains(int(value))) rows->gasesMarked << int(value);
-        return {};
+    if (!ended) return fail(QStringLiteral("%1 is incomplete: the end of the data is missing.").arg(name));
+    if ((bytes.size() - after) % kStepRecordBytes != 0)
+        return fail(QStringLiteral("%1 is incomplete or damaged: the list of method steps after the data has the wrong length.").arg(name));
+    // an end row inside the data would leave measured rows here: the steps start at 1 and end in order (0: no time)
+    quint32 lastTime = 0;
+    for (qsizetype p = after; p < bytes.size(); p += kStepRecordBytes) {
+        const quint32 time = qFromLittleEndian<quint32>(data + p + 16);
+        if ((p == after && quint8(data[p]) != 1) || (time != 0 && time < lastTime))
+            return damaged(QStringLiteral("the data end before the list of method steps begins"));
+        if (time != 0) lastTime = time;
     }
-    if (t < rows->previous) return QStringLiteral(" goes back in time");
-    rows->previous = t;
-    const double raw = v(k.iTemp);
-    const double T = k.kelvin ? raw - 273.15 : k.fahrenheit ? (raw - 32) / 1.8 : raw;
-    if (T < -273.15 || T > 3000) return QStringLiteral(" has an impossible temperature");
-    run->time << t * k.timeScale;
-    run->temp << T;
-    if (k.iMass >= 0) run->mass << v(k.iMass) * k.massScale;
-    if (k.iHeat >= 0) run->heatFlow << v(k.iHeat) * k.hfScale;
-    return {};
-}
+    if (run->size() < 5) return fail(QStringLiteral("%1 holds fewer than five measured points.").arg(name));
 
-// What the header states, and the segments.
-void finish(const Header &h, const Columns &k, const Rows &rows, const QString &name, const QString &format, Run *run) {
-    const QVector<Signal> &sig = k.sig;
-    const int iMass = k.iMass, iHeat = k.iHeat;
-    const QStringList &unknownUnits = k.unknownUnits;
-    const int markers = rows.markers;
-    const QVector<int> &gasesMarked = rows.gasesMarked;
     // what the header states
     run->name = name;
-    run->format = format;
+    run->format = QStringLiteral("TA Instruments Q series");
     run->massPercent = iMass >= 0 && sig[iMass].unit == QStringLiteral("%");
     run->heatFlowPerGram = iHeat >= 0 && sig[iHeat].unit == QStringLiteral("W/g");
     run->sample = h.first.value(QStringLiteral("sample"));
@@ -288,157 +322,6 @@ void finish(const Header &h, const Columns &k, const Rows &rows, const QString &
     detectSegments(run);
     if (kinds.size() == 1)
         for (Segment &s : run->segments) s.atmosphere = *kinds.begin();
-}
-
-}  // namespace
-
-bool isTaQSeries(const QByteArray &bytes) {
-    const bool wide = hasUtf16Mark(bytes);
-    if (!wide && !bytes.startsWith("CLOSED")) return false;
-    const qsizetype end = wide ? headerEnd(bytes) : -1;
-    const qsizetype n = end >= 0 ? end : std::min<qsizetype>(bytes.size(), kMaxHeaderBytes);
-    const QString head = wide ? utf16(bytes.constData() + 2, n - 2) : QString::fromLatin1(bytes.constData(), n);
-    static const QRegularExpression start(QStringLiteral(R"(^[A-Z]+[ \t]*\r?\nVERSION[ \t]+\S)"), QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression text(QStringLiteral(R"(^StartOfData)"),
-                                         QRegularExpression::CaseInsensitiveOption | QRegularExpression::MultilineOption);
-    return start.match(head).hasMatch() && !text.match(head).hasMatch();
-}
-
-bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QString *error) {
-    *run = Run{};
-    auto fail = [&](const QString &why) {
-        *run = Run{};
-        if (error) *error = why;
-        return false;
-    };
-    auto damaged = [&](const QString &what) {
-        return fail(QStringLiteral("%1 is damaged or has an unknown layout: %2.").arg(name, what));
-    };
-    if (!isTaQSeries(bytes)) return fail(QStringLiteral("%1 is not a TA Instruments Q series data file.").arg(name));
-    const bool wide = hasUtf16Mark(bytes);
-    const qsizetype end = wide ? headerEnd(bytes) : -1;
-    const qsizetype headBytes = end >= 0 ? end : std::min<qsizetype>(bytes.size(), kMaxHeaderBytes);
-    const QStringList lines = (wide ? utf16(bytes.constData() + 2, headBytes - 2) : QString::fromLatin1(bytes.constData(), headBytes)).split(lineEnd());
-
-    const QString version = lines[1].trimmed().mid(7).trimmed();
-    if (!wide) return fail(QStringLiteral("%1 is a TA Instruments data file of a kind that cannot be read (its header is not UTF-16).").arg(name));
-    if (version != QStringLiteral("2.0"))
-        return fail(QStringLiteral("%1 is a TA Instruments data file of a version that cannot be read (%2; only 2.0 is known).").arg(name, version.left(20)));
-    if (lines[0].trimmed() != QStringLiteral("CLOSED"))
-        return fail(QStringLiteral("%1 was not closed by the instrument software (its state is \"%2\"), so the run may be incomplete.").arg(name, lines[0].trimmed().left(20)));
-    if (end < 0) return fail(QStringLiteral("%1 is incomplete: it ends inside the header.").arg(name));
-
-    const Header h(lines);
-    if (!h.problem.isEmpty()) return damaged(QStringLiteral("the header %1").arg(h.problem));
-
-    Columns k;
-    bool bad = false;
-    if (const QString why = columnsOf(h, name, &k, &bad); !why.isEmpty()) return bad ? damaged(why) : fail(why);
-    const int cols = k.cols;
-
-    // the data: one byte with the number of columns, then the rows
-    const char *data = bytes.constData();
-    const qsizetype dataStart = end + 2;
-    if (dataStart >= bytes.size()) return fail(QStringLiteral("%1 is incomplete: it holds no data after the header.").arg(name));
-    if (const int stored = quint8(data[dataStart]); stored != cols)
-        return damaged(QStringLiteral("the header lists %1 signals, the data have %2").arg(cols).arg(stored));
-    const qsizetype rowBytes = qsizetype(cols) * 4, rowStart = dataStart + 1, rowCount = (bytes.size() - rowStart) / rowBytes;
-    auto badRow = [&](qsizetype r, const QString &what) { return damaged(QStringLiteral("row %1").arg(r + 1) + what); };
-    bool ended = false;
-    qsizetype after = 0;
-    Rows rows;
-    for (qsizetype r = 0; r < rowCount && !ended; ++r) {
-        const char *p = data + rowStart + r * rowBytes;
-        bool marker = false;
-        if (const QString why = addRow([&](int c) { return double(f32(p + 4 * c)); }, k, &rows, run, &marker); !why.isEmpty()) return badRow(r, why);
-        if (!marker) continue;
-        ended = f32(p) == kEndMarker;
-        if (ended && f32(p + 4) != kStepRecordBytes) return badRow(r, QStringLiteral(" ends the data in an unknown way"));
-        after = rowStart + (r + 1) * rowBytes;
-        if (!ended) ++rows.markers;
-    }
-    if (!ended) return fail(QStringLiteral("%1 is incomplete: the end of the data is missing.").arg(name));
-    if ((bytes.size() - after) % kStepRecordBytes != 0)
-        return fail(QStringLiteral("%1 is incomplete or damaged: the list of method steps after the data has the wrong length.").arg(name));
-    // an end row inside the data would leave measured rows here: the steps start at 1 and end in order (0: no time)
-    quint32 lastTime = 0;
-    for (qsizetype p = after; p < bytes.size(); p += kStepRecordBytes) {
-        const quint32 time = qFromLittleEndian<quint32>(data + p + 16);
-        if ((p == after && quint8(data[p]) != 1) || (time != 0 && time < lastTime))
-            return damaged(QStringLiteral("the data end before the list of method steps begins"));
-        if (time != 0) lastTime = time;
-    }
-    if (run->size() < 5) return fail(QStringLiteral("%1 holds fewer than five measured points.").arg(name));
-    finish(h, k, rows, name, QStringLiteral("TA Instruments Q series"), run);
-    return true;
-}
-
-namespace {
-const QRegularExpression &textStart() {
-    static const QRegularExpression re(QStringLiteral(R"(^\s*[A-Z]+[ \t]*\r?\nVERSION[ \t]+\S)"), QRegularExpression::CaseInsensitiveOption);
-    return re;
-}
-const QRegularExpression &startOfData() {
-    static const QRegularExpression re(QStringLiteral(R"(^StartOfData\s*$)"), QRegularExpression::CaseInsensitiveOption | QRegularExpression::MultilineOption);
-    return re;
-}
-}  // namespace
-
-bool isTaQSeriesText(const QString &text) {
-    const QString head = text.left(kMaxHeaderBytes);
-    if (!textStart().match(head).hasMatch()) return false;
-    const auto data = startOfData().match(head);
-    if (!data.hasMatch()) return false;
-    // the header names its signals ("Nsig", "Sig1"): an ordinary table that only begins alike is no such export
-    static const QRegularExpression nsig(QStringLiteral(R"(^Nsig[ \t]+\d+\s*$)"), QRegularExpression::CaseInsensitiveOption | QRegularExpression::MultilineOption),
-        sig1(QStringLiteral(R"(^Sig1[ \t]+\S)"), QRegularExpression::CaseInsensitiveOption | QRegularExpression::MultilineOption);
-    const QString header = head.left(data.capturedStart());
-    return nsig.match(header).hasMatch() && sig1.match(header).hasMatch();
-}
-
-bool readTaQSeriesText(const QString &text, const QString &name, Run *run, QString *error) {
-    *run = Run{};
-    auto fail = [&](const QString &why) {
-        *run = Run{};
-        if (error) *error = why;
-        return false;
-    };
-    auto damaged = [&](const QString &what) {
-        return fail(QStringLiteral("%1 is damaged or has an unknown layout: %2.").arg(name, what));
-    };
-    if (!isTaQSeriesText(text)) return fail(QStringLiteral("%1 is not a text export of TA Instruments Q series data.").arg(name));
-    const QStringList lines = text.split(lineEnd());
-    qsizetype start = 0;
-    while (start < lines.size() && !startOfData().match(lines[start]).hasMatch()) ++start;
-    const Header h(lines.mid(0, start));
-    if (!h.problem.isEmpty()) return damaged(QStringLiteral("the header %1").arg(h.problem));
-    Columns k;
-    bool bad = false;
-    if (const QString why = columnsOf(h, name, &k, &bad); !why.isEmpty()) return bad ? damaged(why) : fail(why);
-
-    static const QRegularExpression ws(QStringLiteral("[\\t ]+"));
-    Rows rows;
-    QVector<double> v;
-    for (qsizetype i = start + 1; i < lines.size(); ++i) {
-        const QString line = lines[i].trimmed();
-        if (line.isEmpty()) continue;
-        const QStringList f = line.split(ws, Qt::SkipEmptyParts);
-        const QString where = QStringLiteral("line %1").arg(i + 1);
-        if (f.size() != k.cols) return damaged(where + QStringLiteral(" has %1 values, the header names %2 signals").arg(f.size()).arg(k.cols));
-        v.resize(k.cols);
-        for (int c = 0; c < k.cols; ++c) {
-            QString x = f[c];
-            if (!x.contains(u'.')) x.replace(u',', u'.');   // a decimal comma
-            bool ok = false;
-            v[c] = x.toDouble(&ok);
-            if (!ok) v[c] = NAN;
-        }
-        bool marker = false;
-        if (const QString why = addRow([&](int c) { return v[c]; }, k, &rows, run, &marker); !why.isEmpty()) return damaged(where + why);
-        if (marker) ++rows.markers;
-    }
-    if (run->size() < 5) return fail(QStringLiteral("%1 holds fewer than five measured points.").arg(name));
-    finish(h, k, rows, name, QStringLiteral("TA Instruments Q series, text export"), run);
     return true;
 }
 
