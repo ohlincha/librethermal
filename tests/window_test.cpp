@@ -311,6 +311,20 @@ int main(int argc, char **argv) {
         }
         check(at9 && slow.state() != QLocalSocket::ConnectedState && st.elapsed() < 12000, QString("a command in parts is dropped after 10 s (%1 ms)").arg(st.elapsed()));
     }
+    {   // the window held up past a connection's 10 s: a command that arrives then is dropped, not carried out, whichever of
+        // its readyRead and the overdue timer the event loop handles first
+        QLocalSocket held;
+        held.connectToServer(Remote::socketName());
+        held.write("{\"cmd\":\"state\"}\n"), held.flush();
+        for (int i = 0; i < 200 && !held.canReadLine(); ++i) QApplication::processEvents(QEventLoop::AllEvents, 20), held.waitForReadyRead(5);
+        check(held.readLine().contains("\"ok\":true"), "a first command in time");   // answered: the connection's 10 s start again
+        QThread::msleep(10200);   // the window does nothing meanwhile
+        held.write("{\"cmd\":\"state\"}\n"), held.flush();
+        QElapsedTimer ht;
+        ht.start();
+        while (held.state() == QLocalSocket::ConnectedState && ht.elapsed() < 3000) QApplication::processEvents(QEventLoop::AllEvents, 20), held.waitForReadyRead(5);
+        check(!held.canReadLine() && held.state() != QLocalSocket::ConnectedState, "a command after the 10 s is dropped, not answered");
+    }
     check(!good("clear")["run_open"].toBool(), "clear");
     const QByteArray mine = qgetenv("LIBRETHERMAL_REMOTE");
     qputenv("LIBRETHERMAL_REMOTE", "librethermal-test-nobody");

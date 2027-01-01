@@ -42,6 +42,7 @@ protected:
 private:
     bool busy();   // a modal dialog is shown, or its window action has not returned yet
     QVector<QPair<QPointer<QWidget>, int>> modal_;   // with the event-loop level it was shown at
+    QJsonObject refused(const QString &cmd, const QStringList &args);   // empty: the command may be carried out now
     int depth_ = 0;                  // a command is carried out (a nested event loop must not start another)
     int clients_ = 0;                // connections open
     bool quitting_ = false;          // quit was accepted, the window closes in a moment
