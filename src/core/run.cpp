@@ -159,7 +159,7 @@ Format guessFormat(const QStringList &lines) {
 
 QString unitCode(QString u);
 bool knownUnit(const QString &code) {
-    static const QStringList known{"C", "K", "s", "min", "h", "ms", "mg", "g", "ug", "%", "mW", "W", "W/g", "mW/g", "uV", "rate", "dtg"};
+    static const QStringList known{"C", "K", "F", "s", "min", "h", "ms", "mg", "g", "ug", "%", "mW", "W", "W/g", "mW/g", "uV", "rate", "dtg"};
     return known.contains(code);
 }
 
@@ -215,8 +215,9 @@ QString unitCode(QString u) {
     if (u.isEmpty()) return {};
     if (u.contains(u'/')) {
         const QString a = u.section(u'/', 0, 0), b = u.section(u'/', 1);
-        const bool perTime = b == QStringLiteral("min") || b == QStringLiteral("s") || b == QStringLiteral("h");
-        if ((a == QStringLiteral("°c") || a == QStringLiteral("k") || a == QStringLiteral("c")) && perTime) return QStringLiteral("rate");
+        const QString bt = unitCode(b);
+        const bool perTime = bt == QStringLiteral("min") || bt == QStringLiteral("s") || bt == QStringLiteral("h");
+        if ((a == QStringLiteral("°c") || a == QStringLiteral("k") || a == QStringLiteral("c") || a == QStringLiteral("°f")) && perTime) return QStringLiteral("rate");
         if (a == QStringLiteral("%") || a == QStringLiteral("mg") || a == QStringLiteral("ug") || a == QStringLiteral("g"))
             if (perTime || b == QStringLiteral("°c") || b == QStringLiteral("c") || b == QStringLiteral("k")) return QStringLiteral("dtg");
         if ((a == QStringLiteral("w") && b == QStringLiteral("g")) || (a == QStringLiteral("mw") && b == QStringLiteral("mg")))
@@ -225,11 +226,18 @@ QString unitCode(QString u) {
         if (a == QStringLiteral("uv") && b == QStringLiteral("mg")) return QStringLiteral("uV");
         return u;
     }
+    if (u.endsWith(u'.')) u.chop(1);   // "min.", "sec."
     if (u == QStringLiteral("°c") || u == QStringLiteral("c") || u == QStringLiteral("°")) return QStringLiteral("C");
-    if (u == QStringLiteral("k")) return QStringLiteral("K");
-    if (u == QStringLiteral("s") || u == QStringLiteral("sec")) return QStringLiteral("s");
-    if (u == QStringLiteral("min")) return QStringLiteral("min");
-    if (u == QStringLiteral("h")) return QStringLiteral("h");
+    if (u == QStringLiteral("k") || u == QStringLiteral("kelvin")) return QStringLiteral("K");
+    if (u == QStringLiteral("°f") || u == QStringLiteral("fahrenheit")) return QStringLiteral("F");
+    if (u == QStringLiteral("s") || u == QStringLiteral("sec") || u == QStringLiteral("secs") || u == QStringLiteral("second") ||
+        u == QStringLiteral("seconds"))
+        return QStringLiteral("s");
+    if (u == QStringLiteral("min") || u == QStringLiteral("mins") || u == QStringLiteral("minute") || u == QStringLiteral("minutes"))
+        return QStringLiteral("min");
+    if (u == QStringLiteral("h") || u == QStringLiteral("hr") || u == QStringLiteral("hrs") || u == QStringLiteral("hour") ||
+        u == QStringLiteral("hours"))
+        return QStringLiteral("h");
     if (u == QStringLiteral("ms")) return QStringLiteral("ms");
     if (u == QStringLiteral("mg")) return QStringLiteral("mg");
     if (u == QStringLiteral("g")) return QStringLiteral("g");
@@ -255,7 +263,7 @@ Role roleOf(const QString &name, const QString &unit) {
     static const QRegularExpression rateName(QStringLiteral(R"(\brate\b|heizrate)"));
     if (unit == QStringLiteral("rate") || rateName.match(name).hasMatch()) return Role::Rate;
     if (unit == QStringLiteral("dtg") || has(name, {"dtg", "deriv", "d(", "dm/dt", "dtga"})) return Role::Dtg;
-    if (unit == QStringLiteral("C") || unit == QStringLiteral("K")) return Role::Temp;
+    if (unit == QStringLiteral("C") || unit == QStringLiteral("K") || unit == QStringLiteral("F")) return Role::Temp;
     if (unit == QStringLiteral("s") || unit == QStringLiteral("min") || unit == QStringLiteral("h") || unit == QStringLiteral("ms"))
         return Role::Time;
     if (unit == QStringLiteral("mW") || unit == QStringLiteral("W") || unit == QStringLiteral("W/g") || unit == QStringLiteral("mW/g") ||
@@ -416,7 +424,7 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
             for (const QString &s : l) {
                 const QString c = unitCode(QString(s).remove(u'[').remove(u']').remove(u'(').remove(u')'));
                 if (!s.isEmpty() && c.isEmpty()) return false;
-                if (!s.isEmpty() && !QStringList{"C", "K", "s", "min", "h", "ms", "mg", "g", "ug", "%", "mW", "W", "W/g", "mW/g", "uV",
+                if (!s.isEmpty() && !QStringList{"C", "K", "F", "s", "min", "h", "ms", "mg", "g", "ug", "%", "mW", "W", "W/g", "mW/g", "uV",
                                                  "rate", "dtg"}.contains(c)) return false;
             }
             return !l.isEmpty();
@@ -463,7 +471,8 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
     if (iT < 0) return fail(QStringLiteral("No temperature column found in %1 (looked for \"temp\", °C, K).").arg(name));
     if (iMass < 0 && iHf < 0) return fail(QStringLiteral("No mass or heat flow column found in %1.").arg(name));
 
-    const double tOff = code[iT] == QStringLiteral("K") ? -273.15 : 0;
+    const double tOff = code[iT] == QStringLiteral("K") ? -273.15 : code[iT] == QStringLiteral("F") ? -32 : 0;
+    const double tScale = code[iT] == QStringLiteral("F") ? 1 / 1.8 : 1;
     if (code[iT].isEmpty()) run->notes << QStringLiteral("Temperature unit not given; °C assumed.");
     double timeScale = 1;
     if (iTime >= 0) {
@@ -544,7 +553,7 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
             ++gaps;
             continue;
         }
-        run->temp << v[iT] + tOff;
+        run->temp << (v[iT] + tOff) * tScale;
         if (iTime >= 0) run->time << v[iTime] * timeScale;
         if (iMass >= 0) run->mass << massSign * v[iMass] * massScale + massOffset;
         if (iHf >= 0) run->heatFlow << v[iHf] * hfScale;

@@ -208,7 +208,7 @@ int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     testMissingValues();
     testEncodings();
-    // testUnits();
+    testUnits();
     // testTemperatureDifference();
     // testTaTextExport();
     testRoundTrip();
