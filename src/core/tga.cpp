@@ -313,6 +313,29 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
             r.steps << s;
         }
     }
+    // A narrow step: over the step the DTG is smoothed over a third of its width (its loss divided by its DTG peak, about the
+    // width at half height), as the DSC's slopes on a narrow peak, at least a tenth of the window and 5 points; the full
+    // window lowers the peak of a logistic step of w = 5 K by 5 %. Twice, the second time with the new peak. The steps and
+    // their losses stay as found with the full window; the DTG over the step and its peak height change.
+    for (Step &s : r.steps) {
+        for (int pass = 0; pass < 2; ++pass) {
+            if (!(std::abs(s.dtgPeak) > 0)) break;
+            const double kelvin = std::clamp(std::abs(s.lossPct / s.dtgPeak) / 3, st.dtgWindowK / 10, st.dtgWindowK);
+            const int wn = std::max(5, int(std::lround(kelvin / dTp)) | 1);
+            if (wn >= w) break;
+            const int lo = std::max(S.begin, s.lossFrom - wn / 2), hi = std::min(S.end, s.lossTo + wn / 2 + 1);
+            if (hi - lo < wn) break;
+            const QVector<double> dm = savitzkyGolay(slice(r.massPct, lo, hi), wn, order, 1);
+            const QVector<double> dTi = savitzkyGolay(slice(run.temp, lo, hi), wn, order, 1);
+            QVector<double> dti;
+            if (run.hasTime()) dti = savitzkyGolay(slice(run.time, lo, hi), wn, order, 1);
+            for (int i = s.lossFrom; i <= s.lossTo; ++i) {
+                if (std::abs(dTi[i - lo]) > 1e-9) r.dtg[i] = dm[i - lo] / dTi[i - lo];
+                if (!dti.isEmpty() && dti[i - lo] > 0) r.dtgPerMin[i] = dm[i - lo] / dti[i - lo] * 60;
+            }
+            s.dtgPeak = r.dtg[s.peak];
+        }
+    }
     // tangents: the plateau before and after (up to 10 K, not into a neighbouring step), the tangent at the DTG peak
     for (int k = 0; k < r.steps.size(); ++k) {
         Step &s = r.steps[k];

@@ -2020,8 +2020,8 @@ void testCalcCheck() {
             calc("oxalate onset (logistic: c - 2w)", g.steps[k].onset, C[k] - 2 * W[k], 1);
             calc("oxalate endset (c + 2w)", g.steps[k].endset, C[k] + 2 * W[k], 1);
             calc("oxalate DTG peak T", g.steps[k].peakT, C[k], 0.5);
-            // the 10 K Savitzky–Golay window lowers the peak of a narrow step: -0.587 for -0.617 %/K at w = 5 K (5 %)
-            calc("oxalate DTG peak (-L/4w)", g.steps[k].dtgPeak, -L[k] / (4 * W[k]), 0.06 * L[k] / (4 * W[k]));
+            // a narrow step is smoothed over a third of its width: -0.603 for -0.617 %/K at w = 5 K (-2 %; 0.1.9: -0.587)
+            calc("oxalate DTG peak (-L/4w)", g.steps[k].dtgPeak, -L[k] / (4 * W[k]), 0.03 * L[k] / (4 * W[k]));
             double left = 100;
             for (int j = 0; j <= k; ++j) left -= L[j];
             calc("oxalate residue after the step", g.steps[k].residuePct, left, 0.05);
@@ -2034,6 +2034,39 @@ void testCalcCheck() {
         const double L[] = {12.33, 19.17, 30.12};
         for (int k = 0; k < std::min<int>(3, g.steps.size()); ++k) calc("simulated oxalate loss", g.steps[k].lossPct, L[k], 0.01 * L[k]);
         calc("simulated oxalate residue", g.residuePct, 38.38, 0.05);
+        // the DTG of a narrow step is smoothed less (0.1.10); the steps and losses are those of 0.1.9 to the last digit
+        const double L19[] = {12.2860223571, 19.1895919122, 30.0918668418};
+        check(g.steps.size() == 3, "simulated oxalate: three steps", g.steps.size());
+        for (int k = 0; k < std::min<int>(3, g.steps.size()); ++k) near(g.steps[k].lossPct, L19[k], 1e-9, "simulated oxalate loss as in 0.1.9");
+        near(g.driftPct, 0.00738250833793, 1e-12, "simulated oxalate drift as in 0.1.9");
+    }
+    {   // a narrow step: logistic, 12.33 % over w = 3 and 5 K at 170 °C; its DTG peak is -L/(4w). With the 10 K window
+        // of 0.1.9: -0.905 for -1.028 (-12 %) and -0.587 for -0.617 %/K (-5 %); smoothed over a third of its width: -2.3 %
+        std::mt19937 rng(11);
+        const Normal nd{0, 0.01};
+        for (const double W : {3.0, 5.0}) {
+            for (const bool noisy : {false, true}) {
+                Run r;
+                for (double t = 0; t <= 3000; t += 1) {
+                    const double T = 30 + t / 6;
+                    r.time << t, r.temp << T, r.mass << 10 * (1 - 0.1233 * logistic(T, 170, W) + (noisy ? nd(rng) / 100 : 0));
+                }
+                detectSegments(&r);
+                const TgaResult g = analyseTga(r);
+                check(g.ok && g.steps.size() == 1, "narrow step: one step", g.steps.size());
+                if (g.steps.size() != 1) continue;
+                const double peak = -12.33 / (4 * W);
+                calc(noisy ? "narrow step, noisy: DTG peak (-L/4w)" : "narrow step: DTG peak (-L/4w)", g.steps[0].dtgPeak, peak, (noisy ? 0.04 : 0.03) * -peak);
+                calc("narrow step: loss", g.steps[0].lossPct, 12.33, noisy ? 0.05 : 0.002 * 12.33);
+                calc("narrow step: DTG drawn through its peak", g.dtg[g.steps[0].peak], g.steps[0].dtgPeak, 1e-12);
+            }
+        }
+        // a flat run with mass noise: no step, and the DTG keeps its full window everywhere
+        Run r;
+        for (double t = 0; t <= 6000; t += 1) r.time << t, r.temp << 30 + t / 6, r.mass << 10 * (1 + nd(rng) / 100);
+        detectSegments(&r);
+        const TgaResult g = analyseTga(r);
+        check(g.ok && g.steps.isEmpty(), "flat noisy run: no step", g.steps.size());
     }
     {   // DTG noise: white mass noise sigma (%), 2h+1 points dT apart: sigma / sqrt(sum u^2) / dT
         std::mt19937 rng(7);
