@@ -1,5 +1,18 @@
 # Changes
 
+## 0.1.10 (2 January 2027)
+
+- Text exports: UTF-16 text without a byte order mark is read. Time columns in min, mins, hr or hours and temperature in °F or
+  kelvin written out are converted, under a time or temperature name. A temperature-difference column is not taken as the
+  sample temperature.
+- The range of a TGA step is the plateau-to-plateau range its loss is measured over; the edge where the DTG falls to 2 % of
+  its peak keeps its own name and is not shown. No shown number changes; the drift before the first step already ended at
+  the start of this range in 0.1.9.
+- The DTG over a narrow step is smoothed over a third of the step's width, as the DSC's slopes on a narrow peak. DTG peak
+  heights of narrow steps can come out a few percent higher than before; losses do not change (a logistic step of w = 5 K:
+  −0.603 for −0.617 %/°C, was −0.587). Their tangent onset and endset move towards the exact ones (0.3 K at w = 5 K).
+- Simulator: tin melts at 231.93 °C with 56.57 J/g (NBS SRM 2220 certificate; was 231.9 °C, 60.4 J/g).
+
 ## 0.1.9 (1 January 2027)
 
 - TGA mass losses are read from plateau to plateau: each step was about 1 % of itself too small, because it ended where the DTG had
