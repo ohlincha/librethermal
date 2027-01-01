@@ -161,6 +161,35 @@ void testColumns() {
         check(r.size() == kPoints && r.time.size() == kPoints, "hold duration: all points with time", r.time.size(), kPoints);
         if (r.time.size() == kPoints) near(r.time[100], minutesAt(100) * 60, 1e-6, hold);
     }
+    // columns beside the sample temperature, as 0.1.9 read them: an ambient °F/kelvin column, a qualifier "(min.)" before the
+    // mass unit, "Differential" in a temperature name, an underscore before DeltaT
+    struct Case { const char *header; const char *what; };
+    for (const Case &c : {Case{"Ambient (°F),Temperature (°C),Weight (mg)", "ambient °F is not the temperature"},
+                          Case{"Ambient (Kelvin),Temperature (°C),Weight (mg)", "ambient kelvin is not the temperature"},
+                          Case{"Sample_DeltaT (°C),Temperature (°C),Weight (mg)", "Sample_DeltaT is not the temperature"}}) {
+        const QByteArray f = csvOxalate(c.header, [](int i) { return "68," + num(tempAt(i), 2) + "," + num(oxalateMg(tempAt(i)), 5); });
+        Run r;
+        QString err;
+        check(readTextData(f, "aux", &r, &err), c.what);
+        check(r.size() == kPoints, c.what, r.size(), kPoints);
+        if (r.size() == kPoints) near(r.temp[100], tempAt(100), 1e-9, c.what);
+    }
+    {
+        const QByteArray f = csvOxalate("Temperature (Differential Scanning Calorimetry) (°C),Weight (mg)",
+                                        [](int i) { return num(tempAt(i), 2) + "," + num(oxalateMg(tempAt(i)), 5); });
+        Run r;
+        QString err;
+        check(readTextData(f, "dsc", &r, &err) && r.size() == kPoints, "\"Differential\" in the temperature name: read", r.size(), kPoints);
+        if (r.size() == kPoints) near(r.temp[100], tempAt(100), 1e-9, "Differential: temperature");
+    }
+    {
+        const QByteArray f = csvOxalate("Temperature (°C),Weight (min.) (mg)",
+                                        [](int i) { return num(tempAt(i), 2) + "," + num(oxalateMg(tempAt(i)), 5); });
+        Run r;
+        QString err;
+        check(readTextData(f, "minq", &r, &err) && r.size() == kPoints, "\"(min.)\" before the mass unit: read", r.size(), kPoints);
+        if (r.mass.size() == kPoints) near(r.mass[0], oxalateMg(tempAt(0)), 1e-4, "(min.) (mg): mass in mg");
+    }
 }
 
 // files that begin like a TA Q series text export are ordinary tables; a real such export is not read (as 0.1.9)

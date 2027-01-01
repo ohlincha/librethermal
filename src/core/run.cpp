@@ -168,15 +168,22 @@ QString unitOf(QString name, QString *bare) {
         i = j;
     }
     if (!groups.isEmpty()) {
-        for (const QString &g : groups) {
-            for (const QString &part : g.split(u',')) {
-                if (knownUnit(unitCode(part))) {
-                    unit = part;
-                    break;
+        // first the spellings read before 0.1.10, then the written-out ones ("min.", "hr", "kelvin"): a bracket such as
+        // "(min.)" in "Weight (min.) (mg)" must not hide the unit after it
+        static const QStringList newSpelling{"kelvin", "fahrenheit", "°f", "secs", "second", "seconds", "mins", "minute", "minutes",
+                                             "hr", "hrs", "hour", "hours"};
+        for (int pass = 0; pass < 2 && unit.isEmpty(); ++pass)
+            for (const QString &g : groups) {
+                for (const QString &part : g.split(u',')) {
+                    const QString low = part.trimmed().toLower().remove(u' ');
+                    if (pass == 0 && (low.endsWith(u'.') || newSpelling.contains(low))) continue;
+                    if (knownUnit(unitCode(part))) {
+                        unit = part;
+                        break;
+                    }
                 }
+                if (!unit.isEmpty()) break;
             }
-            if (!unit.isEmpty()) break;
-        }
         if (unit.isEmpty()) unit = groups.first().section(u',', 0, 0);
         name = name.left(first).trimmed();
         if (name.endsWith(u'/')) name.chop(1);
@@ -241,8 +248,8 @@ bool has(const QString &s, std::initializer_list<const char *> words) {
 
 bool isDifference(const QString &name) {
     // "Temperature Difference", "Delta T", "DeltaT", "ΔT" (lower case here)
-    static const QRegularExpression difference(QStringLiteral(R"(differen|\bdelta\b|\bdelta ?t\b|δ)"));
-    return difference.match(name).hasMatch();
+    static const QRegularExpression difference(QStringLiteral(R"(\bdifference\b|\bdelta\b|\bdelta ?t\b|δ)"));
+    return difference.match(QString(name).replace(u'_', u' ')).hasMatch();   // ("Sample_DeltaT")
 }
 
 Role roleOf(const QString &name, const QString &unit) {
@@ -439,6 +446,10 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
         role[c] = roleOf(bare[c], code[c]);
         // "Temperature (Difference) (°C)": the qualifier in brackets is not in the bare name
         if (role[c] == Role::Temp && isDifference(names[c].toLower())) role[c] = Role::None;
+        // °F or written-out kelvin make a temperature column only under a temperature name ("Ambient (°F)" is none)
+        if (role[c] == Role::Temp && !has(bare[c], {"temp"}) &&
+            (code[c] == QStringLiteral("F") || QStringList{"kelvin", "fahrenheit"}.contains(u.toLower().remove(u' '))))
+            role[c] = Role::None;
         // a time unit written out ("hr", "mins", "min.") makes a time column only under a time name ("Hold Duration (hr)" is none)
         if (role[c] == Role::Time && !has(bare[c], {"time", "zeit"}) && bare[c] != QStringLiteral("t")) {
             const QString u0 = u.toLower().remove(u' ');
