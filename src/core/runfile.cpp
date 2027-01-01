@@ -76,9 +76,9 @@ QByteArray runToJson(const Run &run, const Settings &s, const Analysis &a) {
         holds.append(QJsonObject{{"segment", h.segment + 1}, {"temperature_C", numv(h.temp)}, {"massLoss_pct", numv(h.lossPct)},
                                  {"residue_pct", numv(h.residuePct)}, {"atmosphere", atmosphereName(h.atmosphere)},
                                  {"changedFromInertToAir", h.gasToAir}});
-    for (const DscPeak &p : a.peaks)
-        if (p.ok)
-            peaks.append(QJsonObject{{"segment", p.window.segment + 1}, {"endothermic", p.endothermic}, {"onset_C", numv(p.onset)},
+    for (int k = 0; k < a.peaks.size(); ++k)
+        if (const DscPeak &p = a.peaks[k]; p.ok)   // "number": as in the window's table and the crystallinity text
+            peaks.append(QJsonObject{{"number", k + 1}, {"segment", p.window.segment + 1}, {"endothermic", p.endothermic}, {"onset_C", numv(p.onset)},
                                      {"peak_C", numv(p.peakT)}, {"endset_C", numv(p.endset)}, {"enthalpy_J_g", numv(p.enthalpy)}});
     for (const GlassTransition &g : a.glass)
         if (!g.ok)   // kept, so that the marks' index fits
@@ -89,15 +89,13 @@ QByteArray runToJson(const Run &run, const Settings &s, const Analysis &a) {
     for (const Finding &f : a.findings)
         findings.append(QJsonObject{{"level", levelName(f.level)}, {"text", f.text}, {"advice", f.advice}});
     QJsonObject results{{"steps", steps}, {"holds", holds}, {"peaks", peaks}, {"glassTransitions", glass}, {"findings", findings}};
-    if (!s.crystal.polymer.isEmpty() && !blocks(a.findings)) {
-        QVector<int> saved(a.peaks.size(), 0);   // a peak's number in "peaks" above (only the peaks that could be measured are there)
-        for (int k = 0, n = 0; k < a.peaks.size(); ++k) saved[k] = a.peaks[k].ok ? ++n : 0;
-        QJsonArray cold;
-        for (int k : a.crystal.cold) cold.append(saved[k]);
+    if (!s.crystal.polymer.isEmpty() && run.hasHeatFlow() && !blocks(a.findings)) {
+        QJsonArray cold;   // peak numbers, as "number" in "peaks"
+        for (int k : a.crystal.cold) cold.append(k + 1);
         results["crystallinity"] = a.crystal.ok
             ? QJsonObject{{"percent", numv(a.crystal.percent)}, {"polymer", a.crystal.polymer}, {"dHm_J_g", numv(a.crystal.dHm)},
                           {"dHcc_J_g", numv(a.crystal.dHcc)}, {"dH100_J_g", numv(a.crystal.dH100)}, {"dH100_source", a.crystal.source},
-                          {"polymerFraction", a.crystal.fraction}, {"meltingPeak", saved[a.crystal.melt]}, {"coldCrystallizationPeaks", cold},
+                          {"polymerFraction", a.crystal.fraction}, {"meltingPeak", a.crystal.melt + 1}, {"coldCrystallizationPeaks", cold},
                           {"text", crystallinityText(a.crystal)}}
             : QJsonObject{{"error", a.crystal.error}};
     }

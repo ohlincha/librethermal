@@ -2164,10 +2164,12 @@ void testCrystallinity() {   // (dHm - dHcc) / (dH100 w), made-up peaks: a PET-l
         Analysis an;
         an.peaks = three;
         an.crystal = crystallinity(r, three, st.crystal);
-        r.temp = {25, 300};
+        r.temp = {25, 300}, r.heatFlow = {0, 0};
         const QJsonObject x = QJsonDocument::fromJson(runToJson(r, st, an)).object()["results"].toObject()["crystallinity"].toObject();
-        check(x["meltingPeak"].toInt() == 2 && x["coldCrystallizationPeaks"].toArray() == QJsonArray{1}, "run file peak numbers", x["meltingPeak"].toInt());
-        r.temp.clear();
+        const QJsonArray saved = QJsonDocument::fromJson(runToJson(r, st, an)).object()["results"].toObject()["peaks"].toArray();
+        check(x["meltingPeak"].toInt() == 3 && x["coldCrystallizationPeaks"].toArray() == QJsonArray{2} && saved.size() == 2 &&
+              saved[1].toObject()["number"].toInt() == 3 && x["text"].toString().contains("peak 3 melting"), "run file peak numbers", x["meltingPeak"].toInt());
+        r.temp.clear(), r.heatFlow.clear();
     }
     near(polymerReferences()[0].dH100, 293, 0, "PE 293 J/g");
     near(polymerReferences()[1].dH100, 207, 0, "PP 207 J/g");

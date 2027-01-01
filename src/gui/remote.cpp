@@ -356,7 +356,7 @@ Remote::Remote(MainWindow *w) : QObject(w), w_(w) {
         const int k = p == "off" ? 0 : p.isEmpty() ? -1 : w_->polymer_->findData(p == "other" ? p : p.toUpper());
         if (k < 0 || a.size() > 3 || (p == "off" && a.size() > 1) || (p == "other" && a.size() < 2)) return no(u("Which polymer?"), {"crystallinity off", "crystallinity PE", "crystallinity PP", "crystallinity PET", "crystallinity other DH100 [POLYMER_PERCENT]"});
         double dh = NAN, frac = NAN;
-        if (a.size() > 1 && (!number(a.value(1), &dh) || dh <= 0 || dh > w_->dh100_->maximum())) return no(u("ΔH100: J/g, above 0 and up to %1").arg(w_->dh100_->maximum()), {"crystallinity PET 140"});
+        if (a.size() > 1 && (!number(a.value(1), &dh) || dh < 0.01 || dh > w_->dh100_->maximum())) return no(u("ΔH100: J/g, above 0 and up to %1").arg(w_->dh100_->maximum()), {"crystallinity PET 140"});
         if (a.size() > 2 && (!number(a.value(2), &frac) || frac < w_->polyFraction_->minimum() || frac > 100)) return no(u("Polymer in sample: %1 to 100 %").arg(w_->polyFraction_->minimum()), {"crystallinity PP 207 60"});
         w_->polymer_->setCurrentIndex(k);
         if (!std::isfinite(dh) && p != "off")   // no value given: the built-in one (also when this polymer was already chosen)
@@ -502,7 +502,7 @@ QJsonObject Remote::state() const {
     for (int i = 0; i < w_->tgList_->count(); ++i) glass << u("%1: ").arg(i + 1) + w_->tgList_->item(i)->text();
     o["settings"] = QJsonObject{{"mass_percent_of", w_->massBasis()}, {"dtg_smoothing_window_K", s.tga.dtgWindowK}, {"smallest_mass_loss_listed_percent", s.tga.minStepPct},
                                 {"exothermic_direction", w_->exo_->currentText()}, {"baseline_under_peaks", w_->baseline_->currentText()}, {"glass_transition_windows", glass},
-                                {"crystallinity", QJsonObject{{"polymer", s.crystal.polymer.isEmpty() ? QStringLiteral("off") : s.crystal.polymer}, {"dH100_J_g", real(s.crystal.dH100)},
+                                {"crystallinity", QJsonObject{{"polymer", s.crystal.polymer.isEmpty() ? QStringLiteral("off") : s.crystal.polymer}, {"dH100_J_g", real(s.crystal.polymer.isEmpty() ? s.crystal.dH100 : w_->analysis_.crystal.dH100)},
                                                               {"polymer_percent", 100 * s.crystal.fraction}, {"source", w_->analysis_.crystal.source},
                                                               {"result", s.crystal.polymer.isEmpty() ? QString() : thermal::crystallinityText(w_->analysis_.crystal)}}}};
     if (!r.size()) return o;
