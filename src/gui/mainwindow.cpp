@@ -1027,21 +1027,30 @@ bool MainWindow::openRun(const QString &path, QString *why) {
     return true;
 }
 
-bool MainWindow::saveRunTo(const QString &path, QString *why) {
+QByteArray MainWindow::runBytes() {
     fromWidgets();
+    return withComposition(runToJson(run_, settings_, analysis_), {modes_->currentRow() != 2 ? QVector<Reference>{} : pick(refs_, closestReferences(refs_, run_)), compose_});
+}
+
+QByteArray MainWindow::reportBytes() {
+    fromWidgets();
+    QString text = reportText(run_, settings_, analysis_);
+    if (!refs_.isEmpty() && run_.hasMass() && modes_->currentRow() == 2) text += QStringLiteral("\nComposition\n") + composeText({composition()});
+    return text.toUtf8();
+}
+
+bool MainWindow::saveRunTo(const QString &path, QString *why) {
     QSaveFile f(path);
-    const QByteArray b = withComposition(runToJson(run_, settings_, analysis_), {modes_->currentRow() != 2 ? QVector<Reference>{} : pick(refs_, closestReferences(refs_, run_)), compose_});
+    const QByteArray b = runBytes();
     if (f.open(QIODevice::WriteOnly) && f.write(b) == b.size() && f.commit()) return true;
     *why = f.errorString();
     return false;
 }
 
 bool MainWindow::saveReportTo(const QString &path, QString *why) {
-    fromWidgets();
     QSaveFile fl(path);
-    QString text = reportText(run_, settings_, analysis_);
-    if (!refs_.isEmpty() && run_.hasMass() && modes_->currentRow() == 2) text += QStringLiteral("\nComposition\n") + composeText({composition()});
-    if (fl.open(QIODevice::WriteOnly) && fl.write(text.toUtf8()) >= 0 && fl.commit()) return true;
+    const QByteArray b = reportBytes();
+    if (fl.open(QIODevice::WriteOnly) && fl.write(b) == b.size() && fl.commit()) return true;
     *why = fl.errorString();
     return false;
 }

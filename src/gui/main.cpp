@@ -12,6 +12,7 @@
 #include <QIcon>
 #include <QListWidget>
 #include <QPushButton>
+#include <QStatusBar>
 #include <QTimer>
 
 int main(int argc, char **argv) {
@@ -23,8 +24,8 @@ int main(int argc, char **argv) {
     Theme::apply(&app, Theme::saved("LIBRETHERMAL_THEME"));
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
     MainWindow w;
-    Remote remote(&w);   // librethermal-cli --remote COMMAND
-    if (QString why; !remote.listen(&why)) qInfo("%s", qPrintable(why));
+    Remote remote(&w);   // librethermal-cli --remote COMMAND: the window listens from the start (not for a screenshot run)
+    if (QString why; qEnvironmentVariable("LIBRETHERMAL_SHOT").isEmpty() && !remote.listen(&why)) w.statusBar()->showMessage(why, 10000);
     w.resize(1536, 864);
     w.show();
     if (app.arguments().size() > 1) w.openFile(app.arguments().at(1));

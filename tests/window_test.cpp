@@ -11,6 +11,10 @@
 #include <QJsonArray>
 #include <QLocalSocket>
 #include <cstdio>
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 static int failed = 0;
 static void check(bool good, const QString &what) { if (!good) std::printf("FAIL %s\n", qPrintable(what)); failed += !good; }
@@ -32,6 +36,32 @@ int main(int argc, char **argv) {
     Remote r(&w);
     QString why;
     check(r.listen(&why), "the window listens " + why);
+    {   // one window per user listens: a second one is refused and the first keeps the socket
+        MainWindow w2;
+        Remote r2(&w2);
+        QString why2;
+        check(!r2.listen(&why2) && why2.contains("opened first"), "a second window does not listen: " + why2);
+    }
+#ifdef Q_OS_UNIX
+    {   // the socket's folder: a folder (not a link), this user's, nobody else may do anything in it
+        const QString dir = QFileInfo(Remote::socketName()).absolutePath();
+        struct stat st;
+        check(dir.endsWith("librethermal-" + QString::number(::getuid())) && ::lstat(QFile::encodeName(dir).constData(), &st) == 0 && S_ISDIR(st.st_mode) &&
+              st.st_uid == ::getuid() && (st.st_mode & 077) == 0, "the socket is in a private folder of the user: " + Remote::socketName());
+        const QByteArray name = qgetenv("LIBRETHERMAL_REMOTE");
+        QDir(tmp.path()).mkpath("open/sub"), QDir(tmp.path()).mkpath("private");
+        QFile::setPermissions(tmp.filePath("open"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner | QFileDevice::ReadGroup | QFileDevice::ExeGroup | QFileDevice::ReadOther | QFileDevice::ExeOther);
+        QFile::setPermissions(tmp.filePath("private"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        QFile::link(tmp.filePath("open/sub"), tmp.filePath("private/link"));
+        qputenv("LIBRETHERMAL_REMOTE", QFile::encodeName(tmp.filePath("open/sock")));
+        check(Remote::socketName().isEmpty(), "an existing folder others may read is refused");
+        qputenv("LIBRETHERMAL_REMOTE", QFile::encodeName(tmp.filePath("private/link/../sock")));   // checked as private/, it would be open/
+        check(Remote::socketName().isEmpty(), "a link and .. out of the private folder are refused: " + Remote::socketName());
+        qputenv("LIBRETHERMAL_REMOTE", QFile::encodeName(tmp.filePath("private/sock")));
+        check(Remote::socketName() == QFileInfo(tmp.filePath("private")).canonicalFilePath() + "/sock", "a private folder: the socket in it " + Remote::socketName());
+        qputenv("LIBRETHERMAL_REMOTE", name);
+    }
+#endif
     const auto run = [&](const QString &line) {
         QStringList a = line.split(' ');
         const QString cmd = a.takeFirst();
@@ -127,6 +157,17 @@ int main(int argc, char **argv) {
         const QJsonObject shown = good("table");
         check(shown["columns"].toArray().size() == 6 && shown["columns"].toArray().at(0) == "Material" && shown["meaning"].toObject().size() == 6 && shown["rows"].toArray().at(0).toArray().at(0) == "Polystyrene", "table of the page Composition");
         good("range 200 700"), good("shift 10"), refused("range 300 310"), refused("range x");
+        {   // one side automatic, as the window's From or To alone
+            const QJsonArray one = good("range 250 auto")["composition_range_C"].toArray();
+            check(one.at(0).toDouble() == 250 && one.at(1).isNull(), "range: from set, to automatic");
+            refused("range auto x"), good("range auto 700"), good("range 200 700");
+        }
+        {   // the window's reference table: rename, content, remove one row
+            check(good("reference name 3 EVA copy")["references"].toArray().at(2).toObject()["name"] == "EVA copy", "reference name");
+            check(good("reference content 3 50")["references"].toArray().at(2).toObject()["content_wt_percent"].toDouble() == 50, "reference content");
+            refused("reference content 3 0"), refused("reference name 9 x"), refused("reference name 3");
+            good("reference name 3 EVA"), good("reference content 3 100");
+        }
         good("save comp.json"), good("report comp.txt");
         QFile report(tmp.filePath("comp.txt"));
         check(report.open(QIODevice::ReadOnly) && report.readAll().contains("Not explained by a reference"), "the report holds the composition");
@@ -194,6 +235,11 @@ int main(int argc, char **argv) {
     refused("gas 99 air"), refused("gas 1 neon");
     check(good("name one two")["sample_name"] == "one two", "name");
     for (const char *f : {"save s.json", "report r.txt", "export t.txt", "picture p.png"}) good(f), check(refused(f)["choices"].toArray().size() == 1, "replace is asked"), good(QString(f) + " --replace");
+#ifdef Q_OS_UNIX
+    QFile::link(tmp.filePath("r.txt"), tmp.filePath("link.txt"));
+    const QJsonObject l = run("report link.txt --replace");
+    check(!l["ok"].toBool() && l["error"].toString().contains("link"), "a link is not written through");
+#endif
     good("clear");
     check(good("open s.json")["sample_name"] == "one two" && run("state")["settings"].toObject().value("dtg_smoothing_window_K").toDouble() == 12, "a saved run comes back with its settings");
     QFile bad(tmp.filePath("bad.csv"));
@@ -226,10 +272,43 @@ int main(int argc, char **argv) {
     for (t.start(); t.elapsed() < 1500;) QApplication::processEvents(QEventLoop::AllEvents, 20), got += s.readAll();
     check(got.count('\n') == 1 && got.contains("too long"), "a too long command is answered once");
     s.abort();
+    {   // the 10 s for a whole command run on over parts of it: a sender of a byte now and then is dropped all the same
+        QLocalSocket slow;
+        slow.connectToServer(Remote::socketName());
+        QElapsedTimer st;
+        st.start();
+        bool at9 = false;
+        for (qint64 next = 0; slow.state() == QLocalSocket::ConnectedState && st.elapsed() < 15000;) {
+            if (st.elapsed() >= next) slow.write(next ? " " : "{\"cmd\":"), slow.flush(), next += 2000;
+            QApplication::processEvents(QEventLoop::AllEvents, 20);
+            if (st.elapsed() >= 9000 && st.elapsed() < 9500) at9 = at9 || slow.state() == QLocalSocket::ConnectedState;
+        }
+        check(at9 && slow.state() != QLocalSocket::ConnectedState && st.elapsed() < 12000, QString("a command in parts is dropped after 10 s (%1 ms)").arg(st.elapsed()));
+    }
     check(!good("clear")["run_open"].toBool(), "clear");
+    const QByteArray mine = qgetenv("LIBRETHERMAL_REMOTE");
     qputenv("LIBRETHERMAL_REMOTE", "librethermal-test-nobody");
     shell({"state"});
     check(code == 2, "no window: exit code 2");
+    qputenv("LIBRETHERMAL_REMOTE", mine);
+    {   // quit while a simulation is played: asked first; --anyway stops it and closes. Meanwhile only state and help
+        good("simulate tga-air");
+        QElapsedTimer st;
+        st.start();
+        const QJsonObject wt = shell({"wait", "1"});
+        check(!wt["ok"].toBool() && wt["error"].toString().contains("still being played") && st.elapsed() >= 900 && st.elapsed() < 4000,
+              QString("wait 1 answers after a second (%1 ms): %2").arg(st.elapsed()).arg(wt["error"].toString()));
+        const QJsonObject asked = run("quit");
+        check(!asked["ok"].toBool() && asked["choices"].toArray().contains(QJsonValue("wait")) && asked["choices"].toArray().contains(QJsonValue("quit --anyway")),
+              "quit during a simulation asks first: " + asked["error"].toString());
+        good("help about");   // a dialog open: quit closes it, too
+        const QJsonObject q = run("quit --anyway");
+        check(q["closing"].toBool() && !QApplication::activeModalWidget() && !r.handle({{"cmd", "state"}})["busy"].toBool(), "quit --anyway stops the simulation");
+        check(r.handle({{"cmd", "page"}, {"args", QJsonArray{"TGA"}}})["error"].toString() == "closing" && r.handle({{"cmd", "state"}})["closing"].toBool(), "closing: other commands refused");
+        st.start();
+        while (w.isVisible() && st.elapsed() < 3000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+        check(!w.isVisible(), "quit closes the window");
+    }
     std::printf("%d commands, %d failed\n", int(r.commands().size()), failed);
     return failed ? 1 : 0;
 }

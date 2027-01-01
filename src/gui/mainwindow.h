@@ -40,6 +40,8 @@ protected:
 private:
     friend class Remote;   // librethermal-cli --remote (gui/remote.h)
     bool openRun(const QString &path, QString *why);
+    QByteArray runBytes();      // the run file, as Save run writes it
+    QByteArray reportBytes();   // the report, as Save report writes it
     bool saveRunTo(const QString &path, QString *why);
     bool saveReportTo(const QString &path, QString *why);
     bool addGlass(int segment, double from, double to, QString *why);

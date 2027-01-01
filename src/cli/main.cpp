@@ -9,6 +9,7 @@
 #include "core/compose.h"
 #include "core/runfile.h"
 #include "core/simulate.h"
+#include "gui/remoteclient.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -26,25 +27,6 @@ static bool load(const QString &path, Run *run, Settings *s, QString *err) {
     if (isRunFile(path)) return readRunFile(path, run, s, err);
     *s = Settings{};
     return readText(path, run, err);
-}
-
-// --remote COMMAND [arguments]: to the window that is open; its answer as JSON. 0 done, 1 refused, 2 no window
-static int remote(const QStringList &args) {
-    const QString user = qEnvironmentVariable("USER", qEnvironmentVariable("USERNAME", "user"));
-    QLocalSocket s;
-    s.connectToServer(qEnvironmentVariable("LIBRETHERMAL_REMOTE", QStringLiteral("librethermal-") + user));
-    if (!s.waitForConnected(3000)) { std::fprintf(stderr, "No LibreThermal window is open.\n"); return 2; }
-    const QJsonObject q{{"cmd", args.value(0, QStringLiteral("help"))}, {"args", QJsonArray::fromStringList(args.mid(1))}, {"cwd", QDir::currentPath()}};
-    s.write(QJsonDocument(q).toJson(QJsonDocument::Compact) + '\n');
-    QElapsedTimer t;
-    t.start();
-    const bool wait = args.value(0) == QLatin1String("wait");
-    const qint64 most = wait ? qint64(1000 * (args.size() > 1 ? args[1].toDouble() : 600)) + 30000 : 300000;
-    while (!s.canReadLine() && t.elapsed() < most && s.state() == QLocalSocket::ConnectedState) s.waitForReadyRead(1000);
-    const QJsonObject a = QJsonDocument::fromJson(s.readLine()).object();
-    if (a.isEmpty()) { std::fprintf(stderr, "The window gave no answer.\n"); return 2; }
-    std::fputs(QJsonDocument(a).toJson().constData(), stdout);
-    return a["ok"].toBool() ? 0 : 1;
 }
 
 // --compose SAMPLE... --reference FILE=NAME[,CONTENT%][,E=KJ] ... [--basis B] [--shift K] [--range A:B] [--gas G] [--json]
@@ -125,7 +107,7 @@ int main(int argc, char **argv) {
                              "       librethermal-cli --remote COMMAND [arguments]   drives the open window; --remote help lists the commands\n");
         return 2;
     };
-    if (args.value(0) == QLatin1String("--remote")) return remote(args.mid(1));
+    if (args.value(0) == QLatin1String("--remote")) return thermalRemote(args.mid(1));
     if (args.value(0) == QLatin1String("--compose")) return composeRuns(args.mid(1));
     if (args.isEmpty()) return usage();
     const QString mode = args.takeFirst();
