@@ -209,7 +209,7 @@ int main(int argc, char **argv) {
     testMissingValues();
     testEncodings();
     testUnits();
-    // testTemperatureDifference();
+    testTemperatureDifference();
     // testTaTextExport();
     testRoundTrip();
     if (failures) {

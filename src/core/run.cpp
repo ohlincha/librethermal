@@ -263,6 +263,10 @@ Role roleOf(const QString &name, const QString &unit) {
     static const QRegularExpression rateName(QStringLiteral(R"(\brate\b|heizrate)"));
     if (unit == QStringLiteral("rate") || rateName.match(name).hasMatch()) return Role::Rate;
     if (unit == QStringLiteral("dtg") || has(name, {"dtg", "deriv", "d(", "dm/dt", "dtga"})) return Role::Dtg;
+    // a temperature difference (SDT, DTA: "Temperature Difference (°C/mg)") is not the temperature
+    static const QRegularExpression difference(QStringLiteral(R"(differen|\bdelta\b|δ)"));
+    const bool tempLike = unit == QStringLiteral("C") || unit == QStringLiteral("K") || unit == QStringLiteral("F") || has(name, {"temp"});
+    if (tempLike && difference.match(name).hasMatch()) return Role::None;
     if (unit == QStringLiteral("C") || unit == QStringLiteral("K") || unit == QStringLiteral("F")) return Role::Temp;
     if (unit == QStringLiteral("s") || unit == QStringLiteral("min") || unit == QStringLiteral("h") || unit == QStringLiteral("ms"))
         return Role::Time;
