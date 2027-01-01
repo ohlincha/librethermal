@@ -2157,6 +2157,18 @@ void testCrystallinity() {   // (dHm - dHcc) / (dH100 w), made-up peaks: a PET-l
     check(!crystallinity(r, pk, s).ok, "fraction 0 refused");
     s.fraction = 1;
     check(!crystallinity(r, {pk[4]}, s).ok && crystallinity(r, {pk[4]}, s).error.contains("No melting"), "no melting peak on heating");
+    {   // the run file numbers peaks as its "peaks" list does: only those that could be measured
+        QVector<DscPeak> three{DscPeak{}, pk[1], pk[2]};
+        Settings st;
+        st.crystal.polymer = "PET";
+        Analysis an;
+        an.peaks = three;
+        an.crystal = crystallinity(r, three, st.crystal);
+        r.temp = {25, 300};
+        const QJsonObject x = QJsonDocument::fromJson(runToJson(r, st, an)).object()["results"].toObject()["crystallinity"].toObject();
+        check(x["meltingPeak"].toInt() == 2 && x["coldCrystallizationPeaks"].toArray() == QJsonArray{1}, "run file peak numbers", x["meltingPeak"].toInt());
+        r.temp.clear();
+    }
     near(polymerReferences()[0].dH100, 293, 0, "PE 293 J/g");
     near(polymerReferences()[1].dH100, 207, 0, "PP 207 J/g");
 }

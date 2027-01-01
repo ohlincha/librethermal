@@ -1,4 +1,5 @@
 #include "core/runfile.h"
+#include "core/checks.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -88,13 +89,15 @@ QByteArray runToJson(const Run &run, const Settings &s, const Analysis &a) {
     for (const Finding &f : a.findings)
         findings.append(QJsonObject{{"level", levelName(f.level)}, {"text", f.text}, {"advice", f.advice}});
     QJsonObject results{{"steps", steps}, {"holds", holds}, {"peaks", peaks}, {"glassTransitions", glass}, {"findings", findings}};
-    if (!s.crystal.polymer.isEmpty()) {
+    if (!s.crystal.polymer.isEmpty() && !blocks(a.findings)) {
+        QVector<int> saved(a.peaks.size(), 0);   // a peak's number in "peaks" above (only the peaks that could be measured are there)
+        for (int k = 0, n = 0; k < a.peaks.size(); ++k) saved[k] = a.peaks[k].ok ? ++n : 0;
         QJsonArray cold;
-        for (int k : a.crystal.cold) cold.append(k + 1);
+        for (int k : a.crystal.cold) cold.append(saved[k]);
         results["crystallinity"] = a.crystal.ok
             ? QJsonObject{{"percent", numv(a.crystal.percent)}, {"polymer", a.crystal.polymer}, {"dHm_J_g", numv(a.crystal.dHm)},
                           {"dHcc_J_g", numv(a.crystal.dHcc)}, {"dH100_J_g", numv(a.crystal.dH100)}, {"dH100_source", a.crystal.source},
-                          {"polymerFraction", a.crystal.fraction}, {"meltingPeak", a.crystal.melt + 1}, {"coldCrystallizationPeaks", cold},
+                          {"polymerFraction", a.crystal.fraction}, {"meltingPeak", saved[a.crystal.melt]}, {"coldCrystallizationPeaks", cold},
                           {"text", crystallinityText(a.crystal)}}
             : QJsonObject{{"error", a.crystal.error}};
     }

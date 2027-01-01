@@ -537,7 +537,7 @@ QString crystallinityText(const Crystallinity &c) {
     QStringList peaks{QStringLiteral("peak %1 melting").arg(c.melt + 1)};
     for (int k : c.cold) peaks << QStringLiteral("peak %1 cold crystallization").arg(k + 1);
     return QStringLiteral("Crystallinity %1 % of %2: (ΔHm %3 − ΔHcc %4 J/g) / (ΔH100 %5 J/g × polymer fraction %6); %7. ΔH100 from %8; published values differ by 10 % or more.")
-        .arg(f(c.percent, 1), c.polymer, f(c.dHm, 1), f(c.dHcc, 1), f(c.dH100, 1), f(c.fraction, 2), peaks.join(QStringLiteral(", ")), c.source);
+        .arg(f(c.percent, 1), c.polymer, f(c.dHm, 1), f(c.dHcc, 1), QString::number(c.dH100, 'g', 4), QString::number(c.fraction, 'g', 3), peaks.join(QStringLiteral(", ")), c.source);
 }
 
 }  // namespace thermal

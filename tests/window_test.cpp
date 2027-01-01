@@ -118,13 +118,16 @@ int main(int argc, char **argv) {
     covered("glass");
     picture("dark-dsc-glass");
     check(setting("glass remove 1", "glass_transition_windows").toArray().isEmpty(), "glass remove");
-    refused("crystallinity PVC"), refused("crystallinity PE -3"), refused("crystallinity PE 293 0");
+    refused("crystallinity PVC"), refused("crystallinity PE -3"), refused("crystallinity PE 293 0"), refused("crystallinity"), refused("crystallinity other"),
+        refused("crystallinity off 200 50");
     {
         const QJsonObject c = setting("crystallinity PE", "crystallinity").toObject();
         check(c["polymer"].toString() == "PE" && c["dH100_J_g"].toDouble() == 293 && c["source"].toString().contains("Wunderlich") &&
               c["result"].toString().startsWith("Crystallinity"), "crystallinity PE");
         const QJsonObject o = setting("crystallinity other 100 50", "crystallinity").toObject();
         check(o["source"].toString() == "entered by the user" && o["polymer_percent"].toDouble() == 50, "crystallinity other");
+        check(setting("crystallinity PET 166", "crystallinity").toObject()["dH100_J_g"].toDouble() == 166 &&
+              setting("crystallinity PET", "crystallinity").toObject()["dH100_J_g"].toDouble() == 140, "crystallinity back to the built-in value");
         check(good("table")["text"].toString().contains("Crystallinity"), "crystallinity row");
         covered("crystallinity");
         check(setting("crystallinity off", "crystallinity").toObject()["polymer"].toString() == "off", "crystallinity off");

@@ -353,12 +353,15 @@ Remote::Remote(MainWindow *w) : QObject(w), w_(w) {
     add("baseline", "linear|sigmoidal", "DSC: baseline under the peaks", "baseline linear", [this, pick](Args a) { return pick("baseline", w_->baseline_, {"linear", "sigmoidal"}, a.value(0)); });
     add("crystallinity", "off | PE|PP|PET|other [DH100_J_G] [POLYMER_PERCENT]", "DSC: the polymer's crystallinity (ΔHm − ΔHcc) / (ΔH100 × fraction); a ΔH100 of your own replaces the built-in one", "crystallinity PET 140 100", [this](Args a) {
         const QString p = a.value(0).toLower();
-        const int k = p == "off" ? 0 : w_->polymer_->findData(p == "other" ? p : p.toUpper());
-        if (k < 0 || a.size() > 3) return no(u("Which polymer?"), {"crystallinity off", "crystallinity PE", "crystallinity PP", "crystallinity PET", "crystallinity other DH100 [POLYMER_PERCENT]"});
+        const int k = p == "off" ? 0 : p.isEmpty() ? -1 : w_->polymer_->findData(p == "other" ? p : p.toUpper());
+        if (k < 0 || a.size() > 3 || (p == "off" && a.size() > 1) || (p == "other" && a.size() < 2)) return no(u("Which polymer?"), {"crystallinity off", "crystallinity PE", "crystallinity PP", "crystallinity PET", "crystallinity other DH100 [POLYMER_PERCENT]"});
         double dh = NAN, frac = NAN;
         if (a.size() > 1 && (!number(a.value(1), &dh) || dh <= 0 || dh > w_->dh100_->maximum())) return no(u("ΔH100: J/g, above 0 and up to %1").arg(w_->dh100_->maximum()), {"crystallinity PET 140"});
-        if (a.size() > 2 && (!number(a.value(2), &frac) || frac < w_->polyFraction_->minimum() || frac > 100)) return no(u("Polymer in sample: 1 to 100 %"), {"crystallinity PP 207 60"});
+        if (a.size() > 2 && (!number(a.value(2), &frac) || frac < w_->polyFraction_->minimum() || frac > 100)) return no(u("Polymer in sample: %1 to 100 %").arg(w_->polyFraction_->minimum()), {"crystallinity PP 207 60"});
         w_->polymer_->setCurrentIndex(k);
+        if (!std::isfinite(dh) && p != "off")   // no value given: the built-in one (also when this polymer was already chosen)
+            for (const thermal::PolymerRef &r : thermal::polymerReferences())
+                if (r.key.toLower() == p) dh = r.dH100;
         if (std::isfinite(dh)) w_->dh100_->setValue(dh);
         if (std::isfinite(frac)) w_->polyFraction_->setValue(frac);
         return ok(state());

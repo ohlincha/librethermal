@@ -141,10 +141,10 @@ int main(int argc, char **argv) {
             for (const PolymerRef &p : polymerReferences()) ok = ok || p.key == crystal.polymer;
         } else if (QLatin1String(opt) == QLatin1String("--dh100")) {
             crystal.dH100 = v.toDouble(&ok);
-            ok = ok && crystal.dH100 > 0;
+            ok = ok && std::isfinite(crystal.dH100) && crystal.dH100 > 0;
         } else {
             crystal.fraction = v.toDouble(&ok);
-            ok = ok && crystal.fraction > 0 && crystal.fraction <= 1;
+            ok = ok && std::isfinite(crystal.fraction) && crystal.fraction > 0 && crystal.fraction <= 1;
         }
         if (!ok) {
             std::fprintf(stderr, "%s: %s\n", opt, QLatin1String(opt) == QLatin1String("--polymer") ? "PE, PP, PET or other" : QLatin1String(opt) == QLatin1String("--dh100") ? "J/g, above 0" : "above 0, at most 1");
@@ -155,6 +155,10 @@ int main(int argc, char **argv) {
     }
     if (crystalGiven && crystal.polymer.isEmpty()) {
         std::fprintf(stderr, "--dh100 and --polymer-fraction need --polymer\n");
+        return 2;
+    }
+    if (crystal.polymer == "other" && !std::isfinite(crystal.dH100)) {
+        std::fprintf(stderr, "--polymer other needs --dh100 J_PER_G (the melting enthalpy of the fully crystalline polymer)\n");
         return 2;
     }
     for (const QString &a : args) {
