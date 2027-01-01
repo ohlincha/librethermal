@@ -341,7 +341,7 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
             const double here = narrow(s.peak), peakNarrow = narrow(top);
             const double noiseNarrow = sigma * std::pow(double(w) / wn, 1.5);
             if (!std::isfinite(here) || !std::isfinite(peakNarrow) || here * s.dtgPeak <= 0 || std::abs(here) < 0.8 * std::abs(peakNarrow) ||
-                (noiseNarrow > 0 && std::abs(peakNarrow) < 10 * noiseNarrow))
+                (noiseNarrow > 0 && std::abs(here) < 10 * noiseNarrow))
                 break;   // two steps taken as one, or too noisy for the narrow window: the full window's DTG stays
             for (int i = s.lossFrom + 1; i < s.lossTo; ++i) {   // (the ends stay: a neighbour's DTG meets them)
                 if (std::isfinite(narrow(i))) r.dtg[i] = narrow(i), rate[i] = -narrow(i);   // (rate: the inner steps below)
