@@ -1,5 +1,12 @@
 # Changes
 
+## 0.1.9 (1 January 2027)
+
+- TGA mass losses are read from plateau to plateau: each step was about 1 % of itself too small, because it ended where the DTG had
+  fallen to 2 % of its peak (calcium oxalate monohydrate gave 12.23 / 18.99 / 29.82 % for 12.33 / 19.17 / 30.12 %; now exact).
+  The drift before the first step, the joining of small parts and the blank uncertainty use the same range. The shown from–to
+  temperatures are unchanged. Calculations checked against published formulas and worked examples (new tests).
+
 ## 0.1.8 (1 January 2027)
 
 - Driven from outside as LibreXRD: the socket lies in a private folder of the user, only the first window listens (a second says so
