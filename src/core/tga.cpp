@@ -315,13 +315,14 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
     }
     // A narrow step: over the step the DTG is smoothed over a third of its width (its loss divided by its DTG peak, about the
     // width at half height), as the DSC's slopes on a narrow peak, at least a tenth of the window and 5 points; the full
-    // window lowers the peak of a logistic step of w = 5 K by 5 %. Twice, the second time with the new peak. The steps and
+    // window lowers the peak of a logistic step of w = 5 K by 5 %. Twice, the second time with the new height. The steps and
     // their losses stay as found with the full window. Only a step that stands alone (no overlap with a neighbour) is
     // narrowed, and only where the narrow DTG still has its peak at the step's peak (not two steps taken as one) and stands
     // ten times above its own noise (Savitzky-Golay: the derivative's noise grows as the window's points to the power 1.5).
     for (int k = 0; k < r.steps.size(); ++k) {
         Step &s = r.steps[k];
         if (s.overlapsPrevious || (k + 1 < r.steps.size() && r.steps[k + 1].overlapsPrevious)) continue;
+        if (!(s.lossFrom < s.peak && s.peak < s.lossTo)) continue;   // the peak stays where the full window found it, inside the step
         for (int pass = 0; pass < 2; ++pass) {
             if (!(std::abs(s.dtgPeak) > 0)) break;
             const double kelvin = std::clamp(std::abs(s.lossPct / s.dtgPeak) / 3, st.dtgWindowK / 10, st.dtgWindowK);
@@ -343,10 +344,10 @@ TgaResult analyseTga(const Run &run, const TgaSettings &st) {
                 (noiseNarrow > 0 && std::abs(peakNarrow) < 10 * noiseNarrow))
                 break;   // two steps taken as one, or too noisy for the narrow window: the full window's DTG stays
             for (int i = s.lossFrom + 1; i < s.lossTo; ++i) {   // (the ends stay: a neighbour's DTG meets them)
-                if (std::isfinite(narrow(i))) r.dtg[i] = narrow(i);
+                if (std::isfinite(narrow(i))) r.dtg[i] = narrow(i), rate[i] = -narrow(i);   // (rate: the inner steps below)
                 if (!dti.isEmpty() && dti[i - lo] > 0) r.dtgPerMin[i] = dm[i - lo] / dti[i - lo] * 60;
             }
-            s.peak = top, s.peakT = run.temp[top], s.dtgPeak = r.dtg[top];
+            s.dtgPeak = r.dtg[s.peak];   // the height at the same place (moving the peak moved onsets and warnings)
             s.peakToNoise = noiseNarrow > 0 ? -s.dtgPeak / noiseNarrow : INFINITY;   // (as above: a loss positive)
         }
     }
