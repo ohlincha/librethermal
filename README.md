@@ -57,6 +57,7 @@ On the command line:
 
 `librethermal-cli --remote COMMAND` drives the open window: everything in it has a command, and the answers are JSON
 (`--remote help` lists them). For scripts and AI agents: [AGENTS.md](AGENTS.md).
+The window listens from the start, only for the same user on the same computer; the window opened first takes the commands.
 
 ## Build
 

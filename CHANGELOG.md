@@ -1,5 +1,12 @@
 # Changes
 
+## Unreleased
+
+- Driven from outside as LibreXRD: the socket lies in a private folder of the user, only the first window listens (a second says so
+  in its status line), files are never written through links or over files that appeared meanwhile, `quit` asks while a simulation
+  is played (`quit --anyway`). New: `reference remove|name|content N`, as the reference table; `range FROM auto` and `range auto TO`;
+  `state` lists the references and the composition range.
+
 ## 0.1.7
 
 - **Which polymer or reference material is in it, and how much:** page Composition and `librethermal-cli --compose`. The sample's mass loss per kelvin is described as a sum of your reference runs. wt% with uncertainty, or "below x"; the residue each polymer leaves is counted; losses that no reference explains are listed. "Below x" counts all unexplained loss in the material's range, so it holds for a material that decomposes less sharply than its reference.
