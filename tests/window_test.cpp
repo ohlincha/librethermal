@@ -52,7 +52,8 @@ int main(int argc, char **argv) {
         QDir(tmp.path()).mkpath("open/sub"), QDir(tmp.path()).mkpath("private");
         QFile::setPermissions(tmp.filePath("open"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner | QFileDevice::ReadGroup | QFileDevice::ExeGroup | QFileDevice::ReadOther | QFileDevice::ExeOther);
         QFile::setPermissions(tmp.filePath("private"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
-        QFile::link(tmp.filePath("open/sub"), tmp.filePath("private/link"));
+        check(QFile::link(tmp.filePath("open/sub"), tmp.filePath("private/link")) && QFileInfo(tmp.filePath("private/link")).isSymLink() &&
+              QFileInfo(tmp.filePath("private/link")).canonicalFilePath() == QFileInfo(tmp.filePath("open/sub")).canonicalFilePath(), "the link private/link leads to open/sub");
         qputenv("LIBRETHERMAL_REMOTE", QFile::encodeName(tmp.filePath("open/sock")));
         check(Remote::socketName().isEmpty(), "an existing folder others may read is refused");
         qputenv("LIBRETHERMAL_REMOTE", QFile::encodeName(tmp.filePath("private/link/../sock")));   // checked as private/, it would be open/
@@ -157,6 +158,11 @@ int main(int argc, char **argv) {
         const QJsonObject shown = good("table");
         check(shown["columns"].toArray().size() == 6 && shown["columns"].toArray().at(0) == "Material" && shown["meaning"].toObject().size() == 6 && shown["rows"].toArray().at(0).toArray().at(0) == "Polystyrene", "table of the page Composition");
         good("range 200 700"), good("shift 10"), refused("range 300 310"), refused("range x");
+        {   // as the boxes show it (whole degrees): 0.4 is 0, refused; 200.4 is 200 in both
+            refused("range 0.4 auto");
+            const QJsonArray r = good("range 200.4 700")["composition_range_C"].toArray();
+            check(r.at(0).toDouble() == 200 && [&] { for (const auto *x : w.findChildren<QDoubleSpinBox *>()) if (x->specialValueText() == "Automatic" && x->value() == 200) return true; return false; }(), "range: rounded as the box shows it");
+        }
         {   // one side automatic, as the window's From or To alone
             const QJsonArray one = good("range 250 auto")["composition_range_C"].toArray();
             check(one.at(0).toDouble() == 250 && one.at(1).isNull(), "range: from set, to automatic");
@@ -167,6 +173,16 @@ int main(int argc, char **argv) {
             check(good("reference content 3 50")["references"].toArray().at(2).toObject()["content_wt_percent"].toDouble() == 50, "reference content");
             refused("reference content 3 0"), refused("reference name 9 x"), refused("reference name 3");
             good("reference name 3 EVA"), good("reference content 3 100");
+            const auto table = [&]() -> const QTableWidget * {   // the window's reference table
+                for (const auto *x : w.findChildren<QTableWidget *>()) if (x->columnCount() == 2 && x->horizontalHeaderItem(1) && x->horizontalHeaderItem(1)->text().startsWith("Content")) return x;
+                return nullptr;
+            };
+            const QJsonArray left = good("reference remove 2")["references"].toArray();
+            const QTableWidget *t = table();
+            check(left.size() == 2 && left.at(0).toObject()["name"] == "Polystyrene" && left.at(1).toObject()["name"] == "EVA" && left.at(1).toObject()["number"].toInt() == 2 &&
+                  t && t->rowCount() == 2 && t->item(0, 0) && t->item(0, 0)->text() == "Polystyrene" && t->item(1, 0) && t->item(1, 0)->text() == "EVA", "reference remove: PVC gone, EVA is number 2, two rows");
+            refused("reference remove 3");
+            good("reference " + QDir(pictures).filePath("pvc.json") + " PVC 100%");   // back, as the last one
         }
         good("save comp.json"), good("report comp.txt");
         QFile report(tmp.filePath("comp.txt"));
@@ -236,7 +252,17 @@ int main(int argc, char **argv) {
     check(good("name one two")["sample_name"] == "one two", "name");
     for (const char *f : {"save s.json", "report r.txt", "export t.txt", "picture p.png"}) good(f), check(refused(f)["choices"].toArray().size() == 1, "replace is asked"), good(QString(f) + " --replace");
 #ifdef Q_OS_UNIX
-    QFile::link(tmp.filePath("r.txt"), tmp.filePath("link.txt"));
+    check(QFile::link(tmp.filePath("r.txt"), tmp.filePath("link.txt")) && QFileInfo(tmp.filePath("link.txt")).isSymLink() &&
+          QFileInfo(tmp.filePath("link.txt")).canonicalFilePath() == QFileInfo(tmp.filePath("r.txt")).canonicalFilePath(), "the link link.txt leads to r.txt");
+    {   // a file replaced keeps its mode (a private one stays private); a new one gets the usual mode (0666 less the umask)
+        struct stat st;
+        const mode_t mask = ::umask(0);
+        ::umask(mask);
+        QFile::remove(tmp.filePath("new.txt"));
+        check(run("report new.txt")["ok"].toBool() && ::stat(QFile::encodeName(tmp.filePath("new.txt")).constData(), &st) == 0 && (st.st_mode & 07777) == (0666 & ~mask), "a new file: the usual mode");
+        ::chmod(QFile::encodeName(tmp.filePath("r.txt")).constData(), 0600);
+        check(run("report r.txt --replace")["ok"].toBool() && ::stat(QFile::encodeName(tmp.filePath("r.txt")).constData(), &st) == 0 && (st.st_mode & 07777) == 0600, "a private file replaced stays private");
+    }
     const QJsonObject l = run("report link.txt --replace");
     check(!l["ok"].toBool() && l["error"].toString().contains("link"), "a link is not written through");
 #endif
@@ -281,7 +307,7 @@ int main(int argc, char **argv) {
         for (qint64 next = 0; slow.state() == QLocalSocket::ConnectedState && st.elapsed() < 15000;) {
             if (st.elapsed() >= next) slow.write(next ? " " : "{\"cmd\":"), slow.flush(), next += 2000;
             QApplication::processEvents(QEventLoop::AllEvents, 20);
-            if (st.elapsed() >= 9000 && st.elapsed() < 9500) at9 = at9 || slow.state() == QLocalSocket::ConnectedState;
+            if (st.elapsed() >= 9700 && st.elapsed() < 9950) at9 = at9 || slow.state() == QLocalSocket::ConnectedState;   // a precise timer: never early
         }
         check(at9 && slow.state() != QLocalSocket::ConnectedState && st.elapsed() < 12000, QString("a command in parts is dropped after 10 s (%1 ms)").arg(st.elapsed()));
     }

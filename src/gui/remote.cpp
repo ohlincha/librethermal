@@ -11,12 +11,14 @@
 #include <QJsonDocument>
 #include <QLocalServer>
 #include <QLocalSocket>
-#include <QTemporaryFile>
+#include <QRandomGenerator>
 #include <QThread>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <limits>
+#include <string>
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -89,19 +91,31 @@ bool Remote::place(const QString &f, bool replace, const QByteArray &data, QStri
     const QString stem = fi.absolutePath() + u("/.") + fi.fileName() + QLatin1Char('.');
     const auto exists = [&] { *why = u("%1 exists. Replace it?").arg(f); return false; };
 #ifdef Q_OS_WIN
-    // MoveFileEx puts the file made here at the name; with REPLACE_EXISTING a link there is replaced itself, not its target
-    QTemporaryFile t(stem + u("XXXXXX"));
-    if (!t.open()) return *why = t.errorString(), false;
-    const bool written = t.write(data) == data.size() && t.flush();
-    t.close();   // MoveFileEx moves no open file
-    if (!written) return *why = t.errorString(), false;
-    const QString at = t.fileName();
-    if (MoveFileExW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(at).utf16()), reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(f).utf16()),
-                    MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0))) {
-        t.setAutoRemove(false);
-        return true;
+    // MoveFileEx puts the file made here at the name; with REPLACE_EXISTING a link there is replaced itself, not its target.
+    // The file is made with our own handle (CREATE_NEW: never an existing name) and that handle is closed before the move:
+    // Qt's QTemporaryFile keeps its handle open without FILE_SHARE_DELETE, and MoveFileEx then fails
+    const std::wstring to = QDir::toNativeSeparators(f).toStdWString();
+    std::wstring at;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    for (int i = 0; i < 100 && h == INVALID_HANDLE_VALUE; ++i) {
+        at = QDir::toNativeSeparators(stem + QString::number(QRandomGenerator::global()->generate64(), 36)).toStdWString();
+        h = CreateFileW(at.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_EXISTS && GetLastError() != ERROR_ALREADY_EXISTS) break;
     }
+    if (h == INVALID_HANDLE_VALUE) return *why = u("Not written: ") + f, false;
+    bool written = true;
+    for (qsizetype done = 0; written && done < data.size();) {
+        DWORD n = 0;
+        const DWORD part = DWORD(std::min<qsizetype>(data.size() - done, 1 << 24));
+        written = WriteFile(h, data.constData() + done, part, &n, nullptr) && n > 0;
+        done += n;
+    }
+    written = written && FlushFileBuffers(h);
+    written = CloseHandle(h) && written;   // closed before the move, also when writing failed
+    if (!written) { DeleteFileW(at.c_str()); return *why = u("Not written: ") + f, false; }
+    if (MoveFileExW(at.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0))) return true;
     const DWORD e = GetLastError();
+    DeleteFileW(at.c_str());
     if (!replace && (e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS)) return exists();
     *why = u("Not written: ") + f;
     return false;
@@ -110,12 +124,17 @@ bool Remote::place(const QString &f, bool replace, const QByteArray &data, QStri
     int fd = -1;
     for (int i = 0; i < 100 && fd < 0; ++i) {
         at = QFile::encodeName(stem + QString::number(QRandomGenerator::global()->generate64(), 36));
-        fd = ::open(at.constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
+        fd = ::open(at.constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);   // nobody else reads it while written
         if (fd < 0 && errno != EEXIST) break;
     }
     if (fd < 0) return *why = QString::fromLocal8Bit(std::strerror(errno)), false;
     const QByteArray to = QFile::encodeName(f);
-    const bool written = writeAll(fd, data);
+    // the mode it gets: that of the file replaced (a private file stays private), else the usual one (0666 less the umask)
+    mode_t mode = 0;
+    struct stat old;
+    if (replace && ::lstat(to.constData(), &old) == 0 && S_ISREG(old.st_mode)) mode = old.st_mode & 07777;
+    else { const mode_t mask = ::umask(0); ::umask(mask); mode = 0666 & ~mask; }
+    const bool written = writeAll(fd, data) && ::fchmod(fd, mode) == 0;
     ::close(fd);
     bool done = false;
     int err = 0;
@@ -268,7 +287,9 @@ Remote::Remote(MainWindow *w) : QObject(w), w_(w) {
         const bool all = a.size() == 1 && a[0] == "auto";
         bool x = a.value(0) == "auto", y = a.value(1) == "auto";
         const bool autoFrom = x, autoTo = y;
-        const double from = autoFrom ? NAN : a.value(0).toDouble(&x), to = autoTo ? NAN : a.value(1).toDouble(&y);
+        // rounded as the boxes show them (whole degrees), so the window and the remote agree: 0.4 is 0, i.e. refused
+        const auto shown = [](double v, const QDoubleSpinBox *box) { const double k = std::pow(10.0, box->decimals()); return std::round(v * k) / k; };
+        const double from = autoFrom ? NAN : shown(a.value(0).toDouble(&x), w_->compFrom_), to = autoTo ? NAN : shown(a.value(1).toDouble(&y), w_->compTo_);
         const bool fine = all || (a.size() == 2 && x && y && (autoFrom || (from > 0 && from <= w_->compFrom_->maximum())) && (autoTo || (to > 0 && to <= w_->compTo_->maximum())) &&
                                   (autoFrom || autoTo || to >= from + 80));
         if (!fine) return no(u("From and to in °C, at least 80 K apart; auto for either or both."), {"range FROM TO", "range FROM auto", "range auto TO", "range auto"});
@@ -480,13 +501,15 @@ QJsonObject Remote::handle(const QJsonObject &q) {
     const QString n = q["cmd"].toString().toLower();
     QStringList a, names;
     for (const auto &v : q["args"].toArray()) a << v.toVariant().toString();
-    if (quitting_ && n != "state" && n != "help") return no(u("closing"));
+    // what only informs (state, the list of commands) may come at any time; help that opens a dialog may not
+    const bool info = n == "state" || (n == "help" && !QStringList{"instructions", "methods", "about"}.contains(a.value(0).toLower()));
+    if (quitting_ && !info) return no(u("closing"));
     if (running() && !QStringList{"state", "help", "close", "wait", "stop", "picture", "quit", "zoom", "points", "panel", "theme"}.contains(n)) return no(u("A simulation is being played."), {"wait", "stop"});
     const bool dialogToo = QStringList{"state", "help", "picture", "close", "wait", "quit"}.contains(n);
     if (QApplication::activeModalWidget() && !dialogToo) return no(u("A dialog is open. Close it first."), {"close"});
     // a dialog closed, but the window action that showed it has not returned yet
     if (!dialogToo && busy()) return no(u("busy"), {"state"});
-    if (depth_ > 0 && n != "state" && n != "help") return no(u("Another command is carried out. Try again."));
+    if (depth_ > 0 && !info) return no(u("Another command is carried out. Try again."));
     for (const Command &c : commands_) {
         names << c.name;
         if (c.name != n) continue;
@@ -573,6 +596,7 @@ bool Remote::listen(QString *why) {
                 auto *wait = new QTimer(s);   // a command not complete in time: the connection goes
                 wait->setObjectName(u("wait"));
                 wait->setSingleShot(true);
+                wait->setTimerType(Qt::PreciseTimer);   // a coarse timer may fire up to 5 % early: a command in time would be dropped
                 connect(wait, &QTimer::timeout, s, [s] { s->abort(); });
                 wait->start(kWaitMs);
                 connect(s, &QLocalSocket::readyRead, this, [this, s] { read(s); });
@@ -616,10 +640,14 @@ void Remote::read(QLocalSocket *s) {
                 continue;
             }
         }
+        s->setProperty("inCommand", s->property("inCommand").toInt() + 1);   // this connection's own command is carried out
         const QJsonObject o = handle(q);
-        if (there) send(s, o);
+        if (!there) return;
+        s->setProperty("inCommand", s->property("inCommand").toInt() - 1);
+        send(s, o);
     }
-    if (there && timer && answered && depth_ == 0 && !waitsOn(s)) timer->start(kWaitMs);   // the next command in time
+    // the next command in time: from this connection's own state (a command of another one carried out meanwhile does not matter)
+    if (there && timer && answered && s->property("inCommand").toInt() == 0 && !waitsOn(s)) timer->start(kWaitMs);
 }
 bool Remote::waitsOn(const QLocalSocket *s) const {
     for (const Waiting &x : waiting_) if (x.socket == s) return true;
