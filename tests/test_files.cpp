@@ -6,6 +6,8 @@
 #include "core/simulate.h"
 
 #include <QCoreApplication>
+#include <QDir>
+#include <QFile>
 #include <QStringEncoder>
 #include <cstdio>
 #include <functional>
@@ -354,8 +356,8 @@ void testTemperatureDifference() {
     }
 }
 
-// the text export of the TA Instruments Q series software (header, StartOfData, tab-separated rows with marker rows)
-// is not read, as in 0.1.9
+// the text export of the TA Instruments Q series software (header, StartOfData, tab-separated rows with marker rows):
+// read since 0.2.1 (synthetic, laid out as the Q500 export published with pyTGA)
 QByteArray taText(bool wide) {
     QStringList l{"CLOSED", "VERSION\t2.0", "Language\tEnglish", "Instrument\tTGA Q500 V0.0 Build 0", "Module\tTGA",
                   "Sample\tcalcium oxalate monohydrate", "Size\t10.0000\tmg", "Xcomment\tGas1: Nitrogen", "Xcomment\tGas2: Air",
@@ -371,12 +373,41 @@ QByteArray taText(bool wide) {
     return e(s);
 }
 
+bool readBytes(const QByteArray &bytes, Run *r, QString *err) {
+    const QString path = QDir::temp().filePath(QStringLiteral("librethermal-test-ta.txt"));
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) return false;
+    f.write(bytes);
+    f.close();
+    const bool ok = readText(path, r, err);
+    QFile::remove(path);
+    return ok;
+}
+
 void testTaTextExport() {
     for (bool wide : {true, false}) {
         Run r;
         QString err;
-        check(!readTextData(taText(wide), "ta", &r, &err) && r.size() == 0, "TA text export: not read", r.size());
+        check(readBytes(taText(wide), &r, &err), "TA text export: read");
+        check(r.size() == kPoints && r.format.contains("text export"), "TA text export: every point, the markers left out", r.size(), kPoints);
+        if (r.size() != kPoints) continue;
+        near(r.time[10], 60 * minutesAt(10), 1e-6, "TA text export: time in s");
+        near(r.mass[500], oxalateMg(tempAt(500)), 1e-4, "TA text export: mass");
+        near(r.sampleMass, 10, 1e-9, "TA text export: Size");
+        check(r.purgeGas == QStringLiteral("Nitrogen") && r.segments.first().atmosphere == Atmosphere::Inert, "TA text export: gas 1, nitrogen");
+        check(r.notes.join(" ").contains("2 rows that mark an event"), "TA text export: note on the marker rows");
+        check(r.sample == QStringLiteral("calcium oxalate monohydrate"), "TA text export: sample name");
     }
+    auto changed = [](const QString &from, const QString &to) {
+        QByteArray b = taText(false);
+        return b.replace(from.toLatin1(), to.toLatin1());
+    };
+    Run r;
+    QString err;
+    check(!readBytes(changed("CLOSED", "OPEN"), &r, &err) && err.contains("not closed"), "TA text export: an open file refused");
+    check(!readBytes(changed("VERSION\t2.0", "VERSION\t9.0"), &r, &err) && err.contains("version"), "TA text export: another version refused");
+    check(!readBytes(changed("\t60.00\r\n", "\r\n"), &r, &err) && err.contains("values"), "TA text export: rows too short refused");
+    check(!readBytes(changed("Sig4\tSample Purge Flow (mL/min)\r\n", ""), &r, &err), "TA text export: a signal not named refused");
 }
 
 // our own run file: what is read back is what was written

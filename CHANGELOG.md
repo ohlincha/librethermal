@@ -7,6 +7,13 @@
   every row is left out with a note, also when the rows stop before it (TA-style "0,30,10,"). A row without a time,
   temperature, mass or heat flow value is still left out and ends its block, as is a short record. Whitespace tables are
   read as before.
+- A table of rows with gaps is read too: an all-NaN derivative column, an empty column between two others (also with tabs),
+  fewer than five complete rows. A first row without a mass right under the header, and a units row with an empty last
+  unit, no longer hide the header. A segment column and a gap together both start a new segment. A mass change that is
+  left out (no sample mass) drops no DSC point.
+- TA Instruments Q series text exports (header, `StartOfData`, tab-separated rows, event rows -3/-1 left out) are read
+  like the data files: sample, Size, method, purge gas. An export not `CLOSED` or of another version is refused.
+- The purge gas is named once when two gas numbers carry the same name.
 
 ## 0.2.0 (2 January 2027)
 

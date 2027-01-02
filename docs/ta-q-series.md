@@ -54,3 +54,14 @@ not numbers, impossible temperatures, unknown units of time or temperature.
 The purge gas comes from the gas numbers that the method selects (or `Controls`), and any -3 row, and the names given for those numbers. It
 is never assumed. When a run uses gases of different kinds the segments stay "not stated" and the user
 enters them.
+
+## Text export
+
+The same software writes a text export: the header as `Key<tab>value` lines (`CLOSED`, `Version 2.0`, the same keys
+as above, values after a tab), a line `StartOfData`, then one line per row, tab-separated numbers in the order `Sig1` ...
+`SigN`. Rows with a negative whole number as time and zeros from the third column on are events (-3: gas selected, the
+second value its number; -1: storage off) and are left out. Seen in the TGA Q500 example published with pyTGA
+(UTF-16 with byte order mark; the reader also takes UTF-8 or Latin-1). Reader: `readTaQText` in
+`src/core/ta_qseries.cpp`; the header, columns, units, sample mass and purge gas as for the data files. Refused: a state
+other than `CLOSED`, another version, a row with another number of values, a value that is not a number, a time that
+goes back. When the header is not one of these, the file is read as a plain table if it can be.

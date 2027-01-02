@@ -235,7 +235,8 @@ void finish(const Header &h, const Columns &o, int markers, const QVector<int> &
         if (!used.contains(g)) used << g;
     for (const int g : used) {
         const QString text = h.gas.value(g);
-        gases << (text.isEmpty() ? QStringLiteral("gas %1 (not named)").arg(g) : text);
+        const QString label = text.isEmpty() ? QStringLiteral("gas %1 (not named)").arg(g) : text;
+        if (!gases.contains(label)) gases << label;   // gas 1 and gas 2 both "Nitrogen": once
         kinds.insert(atmosphereFromName(text));
     }
     run->purgeGas = gases.join(QStringLiteral(" and "));
@@ -350,6 +351,86 @@ bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QStri
     if (run->size() < 5) return fail(QStringLiteral("%1 holds fewer than five measured points.").arg(name));
 
     finish(h, o, markers, gasesMarked, name, QStringLiteral("TA Instruments Q series"), run);
+    return true;
+}
+
+namespace {
+const QRegularExpression &startOfData() {
+    static const QRegularExpression re(QStringLiteral(R"(^StartOfData[ \t\r]*$)"), QRegularExpression::CaseInsensitiveOption | QRegularExpression::MultilineOption);
+    return re;
+}
+}  // namespace
+
+bool isTaQText(const QString &text) {
+    static const QRegularExpression start(QStringLiteral(R"(^\x{feff}?[A-Z]+[ \t]*\r?\nVERSION[ \t]+\S)"), QRegularExpression::CaseInsensitiveOption);
+    const QString head = text.left(kMaxHeaderBytes);
+    return start.match(head).hasMatch() && startOfData().match(head).hasMatch();
+}
+
+bool readTaQText(const QString &text, const QString &name, Run *run, QString *error) {
+    *run = Run{};
+    auto fail = [&](const QString &why) {
+        *run = Run{};
+        if (error) *error = why;
+        return false;
+    };
+    auto damaged = [&](const QString &what) {
+        return fail(QStringLiteral("%1 is damaged or has an unknown layout: %2.").arg(name, what));
+    };
+    if (!isTaQText(text)) return fail(QStringLiteral("%1 is not a TA Instruments Q series text export.").arg(name));
+    const QStringList all = text.split(lineEnd());
+    int startRow = -1;
+    for (int i = 0; i < all.size() && startRow < 0; ++i)
+        if (startOfData().match(all[i]).hasMatch()) startRow = i;
+    const QStringList lines = all.mid(0, startRow);
+    QString state = lines[0].trimmed();
+    if (state.startsWith(QChar(0xfeff))) state.remove(0, 1);
+    const QString version = lines[1].trimmed().mid(7).trimmed();
+    if (version != QStringLiteral("2.0"))
+        return fail(QStringLiteral("%1 is a TA Instruments text export of a version that cannot be read (%2; only 2.0 is known).").arg(name, version.left(20)));
+    if (state.compare(QStringLiteral("CLOSED"), Qt::CaseInsensitive) != 0)
+        return fail(QStringLiteral("%1 was not closed by the instrument software (its state is \"%2\"), so the run may be incomplete.").arg(name, state.left(20)));
+
+    const Header h(lines);
+    if (!h.problem.isEmpty()) return damaged(QStringLiteral("the header %1").arg(h.problem));
+    Columns o;
+    if (const QString why = columnsOf(h, name, &o); !why.isEmpty()) return fail(why);
+
+    int markers = 0;
+    QVector<int> gasesMarked;
+    double previous = 0;
+    for (int i = startRow + 1; i < all.size(); ++i) {
+        const QString line = all[i].trimmed();
+        if (line.isEmpty()) continue;
+        const QStringList cells = line.split(QRegularExpression(QStringLiteral("[ \t]+")));
+        auto bad = [&](const QString &what) { return damaged(QStringLiteral("line %1%2").arg(i + 1).arg(what)); };
+        if (cells.size() != o.cols) return bad(QStringLiteral(" has %1 values, the header lists %2 signals").arg(cells.size()).arg(o.cols));
+        QVector<double> v(o.cols);
+        bool restZero = true;
+        for (int c = 0; c < o.cols; ++c) {
+            bool ok = false;
+            v[c] = cells[c].toDouble(&ok);
+            if (!ok || !std::isfinite(v[c])) return bad(QStringLiteral(" holds a value that is not a number"));
+            if (c >= 2 && v[c] != 0) restZero = false;
+        }
+        const double t = v[0];
+        if (t < 0) {   // an event, not a measured point
+            if (t != std::floor(t) || !restZero) return bad(QStringLiteral(" has a negative time"));
+            if (t == kGasMarker && v[1] >= 1 && v[1] <= 9 && !gasesMarked.contains(int(v[1]))) gasesMarked << int(v[1]);
+            ++markers;
+            continue;
+        }
+        if (t < previous) return bad(QStringLiteral(" goes back in time"));
+        previous = t;
+        const double T = o.kelvin ? v[o.iTemp] - 273.15 : o.fahrenheit ? (v[o.iTemp] - 32) / 1.8 : v[o.iTemp];
+        if (T < -273.15 || T > 3000) return bad(QStringLiteral(" has an impossible temperature"));
+        run->time << t * o.timeScale;
+        run->temp << T;
+        if (o.iMass >= 0) run->mass << v[o.iMass] * o.massScale;
+        if (o.iHeat >= 0) run->heatFlow << v[o.iHeat] * o.hfScale;
+    }
+    if (run->size() < 5) return fail(QStringLiteral("%1 holds fewer than five measured points.").arg(name));
+    finish(h, o, markers, gasesMarked, name, QStringLiteral("TA Instruments Q series text export"), run);
     return true;
 }
 

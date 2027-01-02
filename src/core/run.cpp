@@ -403,6 +403,17 @@ bool readText(const QString &path, Run *run, QString *error) {
             if (ok && error) error->clear();
         }
         if (!ok) *run = Run{};
+    } else if (const QString text = isTaTrios(bytes) || isXls(bytes) ? QString() : decode(bytes); isTaQText(text)) {
+        ok = readTaQText(text, name, run, error);
+        if (!ok) {   // a text table that only begins like one: read as such if it can be, else the reason above
+            QString plain;
+            Run other;
+            if (readTextData(bytes, name, &other, &plain)) {
+                *run = other;
+                ok = true;
+                if (error) error->clear();
+            }
+        }
     } else if (isTaTrios(bytes)) {
         ok = readTaTrios(bytes, name, run, error);
     } else if (isXls(bytes)) {
