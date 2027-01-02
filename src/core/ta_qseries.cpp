@@ -134,6 +134,117 @@ struct Header {
     }
 };
 
+// the columns a reader uses, from the header's signals; an empty string, or why the file cannot be read
+struct Columns {
+    QVector<Signal> sig;
+    int cols = 0, iTemp = -1, iMass = -1, iHeat = -1;
+    QStringList unknownUnits;
+    double timeScale = 1, massScale = 1, hfScale = 1;
+    bool kelvin = false, fahrenheit = false;
+};
+
+QString columnsOf(const Header &h, const QString &name, Columns *out) {
+    auto damaged = [&](const QString &what) { return QStringLiteral("%1 is damaged or has an unknown layout: %2.").arg(name, what); };
+    Columns &o = *out;
+    const int cols = o.cols = h.nsig;
+    QVector<Signal> &sig = o.sig;
+    for (int k = 1; k <= cols; ++k) sig << signalOf(h.signalText[k]);
+    auto column = [&](std::initializer_list<const char *> names) {
+        for (const char *n : names)
+            for (int c = 0; c < cols; ++c)
+                if (sig[c].name == QLatin1String(n)) return c;
+        return -1;
+    };
+    // two weights (mg and %) or two heat flows (mW and W/g): the first listed, unless only a later one has a unit we know
+    const int iTemp = o.iTemp = column({"sample temperature", "temperature"});
+    int &iMass = o.iMass, &iHeat = o.iHeat;
+    auto heatScale = [](const QString &u) {
+        return u == QStringLiteral("mW") || u == QStringLiteral("W/g") ? 1.0 : u == QStringLiteral("W") ? 1e3 : u == QStringLiteral("uW") ? 1e-3 : 0.0;
+    };
+    QStringList &unknownUnits = o.unknownUnits;
+    for (int c = 0; c < cols; ++c) {
+        if (sig[c].name == QStringLiteral("weight")) {
+            if (toMg(sig[c].unit) == 0 && sig[c].unit != QStringLiteral("%")) unknownUnits << sig[c].text;
+            else if (iMass < 0) iMass = c;
+        } else if (sig[c].name == QStringLiteral("heat flow")) {
+            if (heatScale(sig[c].unit) == 0) unknownUnits << sig[c].text;
+            else if (iHeat < 0) iHeat = c;
+        }
+    }
+    if (sig[0].name != QStringLiteral("time")) return damaged(QStringLiteral("its first signal is \"%1\", not the time").arg(sig[0].text.left(40)));
+    const QString tu = sig[0].unit;
+    o.timeScale = tu == QStringLiteral("min") ? 60 : tu == QStringLiteral("s") || tu == QStringLiteral("sec") ? 1 : tu == QStringLiteral("h") || tu == QStringLiteral("hr") ? 3600 : 0;
+    if (o.timeScale == 0) return QStringLiteral("The unit of \"%1\" in %2 is not known.").arg(sig[0].text.left(40), name);
+    if (iTemp < 0) return QStringLiteral("%1 has no temperature signal.").arg(name);
+    const QString Tu = sig[iTemp].unit;
+    const bool celsius = Tu == QStringLiteral("°C");
+    o.kelvin = Tu == QStringLiteral("K") || Tu == QStringLiteral("°K"), o.fahrenheit = Tu == QStringLiteral("°F");
+    if (!celsius && !o.kelvin && !o.fahrenheit) return QStringLiteral("The unit of \"%1\" in %2 is not known.").arg(sig[iTemp].text.left(40), name);
+    if (iMass < 0 && iHeat < 0)
+        return unknownUnits.isEmpty() ? QStringLiteral("%1 has no weight and no heat flow signal.").arg(name)
+                                      : QStringLiteral("The unit of \"%1\" in %2 is not known.").arg(unknownUnits.first().left(40), name);
+    o.massScale = iMass >= 0 && sig[iMass].unit != QStringLiteral("%") ? toMg(sig[iMass].unit) : 1;
+    o.hfScale = iHeat >= 0 ? heatScale(sig[iHeat].unit) : 1;
+    return {};
+}
+
+// what the header states, after the rows are read: names, sample mass, exotherm, purge gas, segments
+void finish(const Header &h, const Columns &o, int markers, const QVector<int> &gasesMarked, const QString &name, const QString &format, Run *run) {
+    const QVector<Signal> &sig = o.sig;
+    const int iMass = o.iMass, iHeat = o.iHeat;
+    const QStringList &unknownUnits = o.unknownUnits;
+    run->name = name;
+    run->format = format;
+    run->massPercent = iMass >= 0 && sig[iMass].unit == QStringLiteral("%");
+    run->heatFlowPerGram = iHeat >= 0 && sig[iHeat].unit == QStringLiteral("W/g");
+    run->sample = h.first.value(QStringLiteral("sample"));
+    run->instrument = h.first.value(QStringLiteral("instrument"));
+    run->method = h.method.isEmpty() ? h.first.value(QStringLiteral("method")) : h.method.join(QStringLiteral("; "));
+    run->measured = (h.first.value(QStringLiteral("date")) + u' ' + h.first.value(QStringLiteral("time"))).trimmed();
+    for (const QString &s : unknownUnits) run->notes << QStringLiteral("The unit of \"%1\" is not known; left out.").arg(s);
+    if (markers > 0) run->notes << QStringLiteral("%1 rows that mark an event, not a measured point, left out.").arg(markers);
+
+    static const QRegularExpression size(QStringLiteral(R"(^([0-9]+(?:[.,][0-9]+)?)\s*(\S+)$)"));
+    if (const auto m = size.match(h.first.value(QStringLiteral("size"))); m.hasMatch()) {
+        const double x = m.captured(1).replace(u',', u'.').toDouble() * toMg(signalOf(QStringLiteral("size (%1)").arg(m.captured(2))).unit);
+        if (x > 0) run->sampleMass = x;
+    }
+    if (iMass >= 0 && !run->massPercent) {
+        const double m0 = run->mass.first();
+        if (!(run->sampleMass > 0)) {
+            if (m0 > 0) {
+                run->sampleMass = m0;
+                run->notes << QStringLiteral("Sample mass not in the header; the first weight (%1 mg) used.").arg(m0, 0, 'f', 3);
+            }
+        } else if (std::abs(m0 - run->sampleMass) > kSizeTolerance * run->sampleMass) {
+            run->notes << QStringLiteral("The header gives a sample mass of %1 mg, the first weight is %2 mg.").arg(run->sampleMass, 0, 'f', 3).arg(m0, 0, 'f', 3);
+        }
+    }
+    // the only convention seen is "Exotherm Up"; whether "Down" turns the stored numbers or only the plot is not known
+    if (iHeat >= 0) {
+        const QString exo = h.first.value(QStringLiteral("exotherm")).toLower();
+        if (exo == QStringLiteral("up")) run->exoUp = Stated::Yes;
+        else if (!exo.isEmpty()) run->notes << QStringLiteral("The header says \"Exotherm %1\"; whether the stored heat flow follows it has not been checked.").arg(exo);
+    }
+
+    // the purge gas, only as the header names it, and the atmosphere only when it is the same for the whole run
+    QStringList gases;
+    QSet<Atmosphere> kinds;
+    QVector<int> used;   // each gas once
+    for (const int g : h.gasesUsed() + gasesMarked)   // a gas selected only in the data counts too
+        if (!used.contains(g)) used << g;
+    for (const int g : used) {
+        const QString text = h.gas.value(g);
+        gases << (text.isEmpty() ? QStringLiteral("gas %1 (not named)").arg(g) : text);
+        kinds.insert(atmosphereFromName(text));
+    }
+    run->purgeGas = gases.join(QStringLiteral(" and "));
+    if (kinds.size() > 1) run->notes << QStringLiteral("The run uses more than one purge gas (%1); enter the atmosphere of each segment.").arg(run->purgeGas);
+    detectSegments(run);
+    if (kinds.size() == 1)
+        for (Segment &s : run->segments) s.atmosphere = *kinds.begin();
+}
+
 }  // namespace
 
 bool isTaQSeries(const QByteArray &bytes) {
@@ -175,43 +286,11 @@ bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QStri
     const Header h(lines);
     if (!h.problem.isEmpty()) return damaged(QStringLiteral("the header %1").arg(h.problem));
 
-    // the columns
-    const int cols = h.nsig;
-    QVector<Signal> sig;
-    for (int k = 1; k <= cols; ++k) sig << signalOf(h.signalText[k]);
-    auto column = [&](std::initializer_list<const char *> names) {
-        for (const char *n : names)
-            for (int c = 0; c < cols; ++c)
-                if (sig[c].name == QLatin1String(n)) return c;
-        return -1;
-    };
-    // two weights (mg and %) or two heat flows (mW and W/g): the first listed, unless only a later one has a unit we know
-    const int iTemp = column({"sample temperature", "temperature"});
-    int iMass = -1, iHeat = -1;
-    auto heatScale = [](const QString &u) {
-        return u == QStringLiteral("mW") || u == QStringLiteral("W/g") ? 1.0 : u == QStringLiteral("W") ? 1e3 : u == QStringLiteral("uW") ? 1e-3 : 0.0;
-    };
-    QStringList unknownUnits;
-    for (int c = 0; c < cols; ++c) {
-        if (sig[c].name == QStringLiteral("weight")) {
-            if (toMg(sig[c].unit) == 0 && sig[c].unit != QStringLiteral("%")) unknownUnits << sig[c].text;
-            else if (iMass < 0) iMass = c;
-        } else if (sig[c].name == QStringLiteral("heat flow")) {
-            if (heatScale(sig[c].unit) == 0) unknownUnits << sig[c].text;
-            else if (iHeat < 0) iHeat = c;
-        }
-    }
-    if (sig[0].name != QStringLiteral("time")) return damaged(QStringLiteral("its first signal is \"%1\", not the time").arg(sig[0].text.left(40)));
-    const QString tu = sig[0].unit;
-    const double timeScale = tu == QStringLiteral("min") ? 60 : tu == QStringLiteral("s") || tu == QStringLiteral("sec") ? 1 : tu == QStringLiteral("h") || tu == QStringLiteral("hr") ? 3600 : 0;
-    if (timeScale == 0) return fail(QStringLiteral("The unit of \"%1\" in %2 is not known.").arg(sig[0].text.left(40), name));
-    if (iTemp < 0) return fail(QStringLiteral("%1 has no temperature signal.").arg(name));
-    const QString Tu = sig[iTemp].unit;
-    const bool celsius = Tu == QStringLiteral("°C"), kelvin = Tu == QStringLiteral("K") || Tu == QStringLiteral("°K"), fahrenheit = Tu == QStringLiteral("°F");
-    if (!celsius && !kelvin && !fahrenheit) return fail(QStringLiteral("The unit of \"%1\" in %2 is not known.").arg(sig[iTemp].text.left(40), name));
-    if (iMass < 0 && iHeat < 0)
-        return fail(unknownUnits.isEmpty() ? QStringLiteral("%1 has no weight and no heat flow signal.").arg(name)
-                                           : QStringLiteral("The unit of \"%1\" in %2 is not known.").arg(unknownUnits.first().left(40), name));
+    Columns o;
+    if (const QString why = columnsOf(h, name, &o); !why.isEmpty()) return fail(why);
+    const int cols = o.cols, iTemp = o.iTemp, iMass = o.iMass, iHeat = o.iHeat;
+    const bool kelvin = o.kelvin, fahrenheit = o.fahrenheit;
+    const double timeScale = o.timeScale;
 
     // the data: one byte with the number of columns, then the rows
     const char *data = bytes.constData();
@@ -220,8 +299,7 @@ bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QStri
     if (const int stored = quint8(data[dataStart]); stored != cols)
         return damaged(QStringLiteral("the header lists %1 signals, the data have %2").arg(cols).arg(stored));
     const qsizetype rowBytes = qsizetype(cols) * 4, rowStart = dataStart + 1, rowCount = (bytes.size() - rowStart) / rowBytes;
-    const double massScale = iMass >= 0 && sig[iMass].unit != QStringLiteral("%") ? toMg(sig[iMass].unit) : 1;
-    const double hfScale = iHeat >= 0 ? heatScale(sig[iHeat].unit) : 1;
+    const double massScale = o.massScale, hfScale = o.hfScale;
     auto badRow = [&](qsizetype r, const QString &what) { return damaged(QStringLiteral("row %1").arg(r + 1) + what); };
     bool ended = false;
     qsizetype after = 0;
@@ -271,57 +349,7 @@ bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QStri
     }
     if (run->size() < 5) return fail(QStringLiteral("%1 holds fewer than five measured points.").arg(name));
 
-    // what the header states
-    run->name = name;
-    run->format = QStringLiteral("TA Instruments Q series");
-    run->massPercent = iMass >= 0 && sig[iMass].unit == QStringLiteral("%");
-    run->heatFlowPerGram = iHeat >= 0 && sig[iHeat].unit == QStringLiteral("W/g");
-    run->sample = h.first.value(QStringLiteral("sample"));
-    run->instrument = h.first.value(QStringLiteral("instrument"));
-    run->method = h.method.isEmpty() ? h.first.value(QStringLiteral("method")) : h.method.join(QStringLiteral("; "));
-    run->measured = (h.first.value(QStringLiteral("date")) + u' ' + h.first.value(QStringLiteral("time"))).trimmed();
-    for (const QString &s : unknownUnits) run->notes << QStringLiteral("The unit of \"%1\" is not known; left out.").arg(s);
-    if (markers > 0) run->notes << QStringLiteral("%1 rows that mark an event, not a measured point, left out.").arg(markers);
-
-    static const QRegularExpression size(QStringLiteral(R"(^([0-9]+(?:[.,][0-9]+)?)\s*(\S+)$)"));
-    if (const auto m = size.match(h.first.value(QStringLiteral("size"))); m.hasMatch()) {
-        const double x = m.captured(1).replace(u',', u'.').toDouble() * toMg(signalOf(QStringLiteral("size (%1)").arg(m.captured(2))).unit);
-        if (x > 0) run->sampleMass = x;
-    }
-    if (iMass >= 0 && !run->massPercent) {
-        const double m0 = run->mass.first();
-        if (!(run->sampleMass > 0)) {
-            if (m0 > 0) {
-                run->sampleMass = m0;
-                run->notes << QStringLiteral("Sample mass not in the header; the first weight (%1 mg) used.").arg(m0, 0, 'f', 3);
-            }
-        } else if (std::abs(m0 - run->sampleMass) > kSizeTolerance * run->sampleMass) {
-            run->notes << QStringLiteral("The header gives a sample mass of %1 mg, the first weight is %2 mg.").arg(run->sampleMass, 0, 'f', 3).arg(m0, 0, 'f', 3);
-        }
-    }
-    // the only convention seen is "Exotherm Up"; whether "Down" turns the stored numbers or only the plot is not known
-    if (iHeat >= 0) {
-        const QString exo = h.first.value(QStringLiteral("exotherm")).toLower();
-        if (exo == QStringLiteral("up")) run->exoUp = Stated::Yes;
-        else if (!exo.isEmpty()) run->notes << QStringLiteral("The header says \"Exotherm %1\"; whether the stored heat flow follows it has not been checked.").arg(exo);
-    }
-
-    // the purge gas, only as the header names it, and the atmosphere only when it is the same for the whole run
-    QStringList gases;
-    QSet<Atmosphere> kinds;
-    QVector<int> used;   // each gas once
-    for (const int g : h.gasesUsed() + gasesMarked)   // a gas selected only in the data counts too
-        if (!used.contains(g)) used << g;
-    for (const int g : used) {
-        const QString text = h.gas.value(g);
-        gases << (text.isEmpty() ? QStringLiteral("gas %1 (not named)").arg(g) : text);
-        kinds.insert(atmosphereFromName(text));
-    }
-    run->purgeGas = gases.join(QStringLiteral(" and "));
-    if (kinds.size() > 1) run->notes << QStringLiteral("The run uses more than one purge gas (%1); enter the atmosphere of each segment.").arg(run->purgeGas);
-    detectSegments(run);
-    if (kinds.size() == 1)
-        for (Segment &s : run->segments) s.atmosphere = *kinds.begin();
+    finish(h, o, markers, gasesMarked, name, QStringLiteral("TA Instruments Q series"), run);
     return true;
 }
 

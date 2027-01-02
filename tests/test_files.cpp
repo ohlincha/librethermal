@@ -83,7 +83,7 @@ void testMissingValues() {
         const QByteArray f = csvOxalate("Time (min),Temperature (°C),Weight (mg),DTG (%/min)", [](int i) { return oxalateRow(i) + ",NaN"; });
         Run r;
         QString err;
-        check(!readTextData(f, "allnan", &r, &err) && r.size() == 0, "NaN in every row: not read", r.size());
+        check(readTextData(f, "allnan", &r, &err) && r.size() == kPoints && r.segments.size() == 1, "NaN in every row: read, the column left out", r.size());
     }
     {   // the same column empty in every row: the rows have three cells, the header four
         const QByteArray f = csvOxalate("Time (min),Temperature (°C),Weight (mg),DTG (%/min)", [](int i) { return oxalateRow(i) + ","; });
@@ -99,7 +99,7 @@ void testMissingValues() {
         });
         Run r;
         QString err;
-        check(!readTextData(f, "tabgap", &r, &err) && r.size() == 0, "empty tab column: not read", r.size());
+        check(readTextData(f, "tabgap", &r, &err) && r.size() == kPoints && r.hasMass(), "empty tab column: read, the column left out", r.size());
     }
     {   // two columns: the mass missing in one row ("NaN") and empty in another ("50,")
         const QByteArray f = csvOxalate("Temperature (°C),Weight (mg)", [](int i) {
@@ -122,6 +122,38 @@ void testMissingValues() {
         check(readTextData(f, "record", &r, &err), "block record: read");
         check(r.size() == 600, "block record: the record is no point", r.size(), 600);
         check(r.segments.size() == 2, "block record: two segments", r.segments.size());
+    }
+    {   // codex 0.2.1 review cases, each a short table of 30 rows
+        auto table = [](const QByteArray &head, std::function<QByteArray(int)> row, int n = 30) {
+            QByteArray f = head + "\n";
+            for (int i = 0; i < n; ++i) f += row(i) + "\n";
+            return f;
+        };
+        Run r;
+        QString err;
+        // 1: an empty segment cell in most rows but filled later: no widening past a filled cell, no NaN segment
+        QByteArray f = table("Time (min),Temperature (°C),Weight (mg),Segment",
+                             [](int i) { return num(i, 0) + "," + num(30 + i, 0) + ",10" + (i < 20 ? QByteArray(",") : QByteArray(",1")); });
+        readTextData(f, "seg", &r, &err);
+        check(r.size() <= 30 && std::all_of(r.temp.begin(), r.temp.end(), [](double x) { return std::isfinite(x); }), "review 1: no row with a NaN segment");
+        // 3: a segment column and a missing temperature: two segments, not one
+        f = table("Time (min),Temperature (°C),Weight (mg),Segment",
+                  [](int i) { return num(i, 0) + "," + (i == 15 ? QByteArray() : num(30 + i, 0)) + ",10,1"; });
+        check(readTextData(f, "segblock", &r, &err) && r.size() == 29 && r.segments.size() == 2, "review 3: the gap still ends a block", r.segments.size());
+        // 4: five rows, the first with a NaN derivative
+        f = table("Time (min),Temperature (°C),Weight (mg),DTG (%/min)",
+                  [](int i) { return num(i, 0) + "," + num(30 + i, 0) + ",10," + (i == 0 ? "NaN" : "-0.1"); }, 5);
+        check(readTextData(f, "five", &r, &err) && r.size() == 5, "review 4: five rows, one with a gap, read", r.size());
+        // 5: a first row without a mass right under the header
+        f = table("Temperature (°C),Weight (mg)", [](int i) { return num(29 + i, 0) + (i == 0 ? QByteArray(",") : QByteArray(",10")); });
+        check(readTextData(f, "lead", &r, &err) && r.size() == 29, "review 5: header found, the first row left out", r.size());
+        // 7: a units row with an empty unit last
+        f = table("Time,Temperature,Weight,Segment\nmin,°C,mg,", [](int i) { return num(i, 0) + "," + num(30 + i, 0) + ",10,1"; });
+        check(readTextData(f, "units", &r, &err) && r.size() == 30 && r.hasMass(), "review 7: units row with an empty unit", r.size());
+        // 8: a mass change without the sample mass beside a heat flow: the gap in the change drops no DSC point
+        f = table("Time (min),Temperature (°C),Mass Change (mg),Heat Flow (mW)",
+                  [](int i) { return num(i, 0) + "," + num(30 + i, 0) + "," + (i == 2 ? QByteArray() : num(-0.1 * i, 1)) + "," + num(i, 0); });
+        check(readTextData(f, "dsc", &r, &err) && r.size() == 30 && !r.hasMass() && r.segments.size() == 1, "review 8: all DSC points kept", r.size());
     }
     {   // numeric metadata with empty cells above the header: not data, the header is still found
         QByteArray f = "Instrument,TGA\n1,,,\n2,,,\nTime (min),Temperature (°C),Weight (mg),DTG (%/min)\n";
