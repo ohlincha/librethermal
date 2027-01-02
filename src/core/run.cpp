@@ -169,6 +169,29 @@ bool rowLike(const QStringList &fl, const Format &f, bool lenient) {
     return numbers >= 2;
 }
 
+// where a table of rows with gaps starts: the first run of rows (blank lines inside allowed) at least as long as five
+// or the longest run, whichever is shorter; a lone numeric metadata line is no start. -1 when there are no rows.
+int tableStart(const QStringList &lines, const Format &f) {
+    QVector<QPair<int, int>> runs;   // start, length
+    int start = -1, len = 0;
+    for (int i = 0; i < lines.size(); ++i) {
+        if (lines[i].trimmed().isEmpty()) continue;
+        const QStringList fl = split(lines[i], f.sep);
+        if (fl.size() == f.fields && rowLike(fl, f, true)) {
+            if (len++ == 0) start = i;
+        } else {
+            if (len) runs << qMakePair(start, len);
+            len = 0;
+        }
+    }
+    if (len) runs << qMakePair(start, len);
+    int best = 0;
+    for (const auto &r : runs) best = std::max(best, r.second);
+    for (const auto &r : runs)
+        if (r.second >= std::min(5, best)) return r.first;
+    return -1;
+}
+
 // the separator and decimal mark under which most lines are rows of numbers with one common number of fields;
 // lenient: rows with empty or NaN cells count too (only when fewer than five complete rows are found)
 Format guessFormat(const QStringList &lines, bool lenient = false) {
@@ -406,7 +429,7 @@ bool readText(const QString &path, Run *run, QString *error) {
     } else if (const QString text = isTaTrios(bytes) || isXls(bytes) ? QString() : decode(bytes); isTaQText(text)) {
         ok = readTaQText(text, name, run, error);
         static const QRegularExpression taState(QStringLiteral(R"(^\x{feff}?\s*(CLOSED|OPEN)\s*$)"), QRegularExpression::CaseInsensitiveOption);
-        if (!ok && !taState.match(text.section(u'\n', 0, 0).trimmed()).hasMatch()) {   // a text table that only begins like one: read as such if it can be
+        if (!ok && !taState.match(text.section(QRegularExpression(QStringLiteral("\r\n|\r|\n")), 0, 0).trimmed()).hasMatch()) {   // a text table that only begins like one: read as such if it can be
             QString plain;
             Run other;
             if (readTextData(bytes, name, &other, &plain)) {
@@ -437,16 +460,10 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
         fmt = guessFormat(lines, true);
     } else if (fmt.sep == u' ') {   // tabs with an empty column ("0\t\t30\t10") look like a whitespace table of 3
         const Format g = guessFormat(lines, true);
-        bool named = false;   // and only when the line above its first row names that many columns
-        for (int i = 0, k = -1; i < lines.size(); ++i) {
-            if (lines[i].trimmed().isEmpty()) continue;
-            const QStringList fl = split(lines[i], g.sep);
-            if (fl.size() == g.fields && rowLike(fl, g, true)) {
-                named = k >= 0 && splitAll(lines[k], g.sep).size() >= g.fields;
-                break;
-            }
-            k = i;
-        }
+        bool named = false;   // and only when the line above its table names that many columns
+        int k = tableStart(lines, g) - 1;
+        while (k >= 0 && lines[k].trimmed().isEmpty()) --k;
+        named = k >= 0 && splitAll(lines[k], g.sep).size() >= g.fields;
         if (g.sep != u' ' && g.lines >= fmt.lines && named) fmt = g, lenient = true;
     }
     const int fields0 = fmt.fields;   // the complete rows' cells (fewer than the header's when the last columns are empty)
@@ -478,30 +495,27 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
     }
     // with rows with gaps making the table, a numeric metadata line above the header could look like one: the table
     // starts at the longest run of rows (blank lines inside it allowed)
-    if (lenient) {
-        int bestStart = first, bestLen = 0, start = -1, len = 0;
-        for (int i = 0; i < lines.size(); ++i) {
-            if (lines[i].trimmed().isEmpty()) continue;
-            const QStringList fl = split(lines[i], fmt.sep);
-            if (fl.size() == fmt.fields && rowLike(fl, fmt, true)) {
-                if (len++ == 0) start = i;
-                if (len > bestLen) bestLen = len, bestStart = start;
-            } else {
-                len = 0;
-            }
-        }
-        first = bestStart;
-    }
+    if (lenient)
+        if (const int s = tableStart(lines, fmt); s >= 0) first = s;
     // a first data row with a gap (NaN, empty cell) right above the first complete one: data, not the header
     {
         QVector<double> gv;
-        while (first > 0 && gapRow(lines[first - 1], fmt, fmt.fields, &gv)) --first;
+        for (;;) {   // blank lines in between skipped
+            int k = first - 1;
+            while (k >= 0 && lines[k].trimmed().isEmpty()) --k;
+            if (k < 0 || !gapRow(lines[k], fmt, fmt.fields, &gv)) break;
+            first = k;
+        }
     }
     // the last columns empty in every row ("0,30,10," under four names): the header names them; the rows get NaN there
     {
-        int k = first - 1;
-        while (k >= 0 && lines[k].trimmed().isEmpty()) --k;
-        const int named = k >= 0 ? int(split(lines[k], fmt.sep).size()) : 0;
+        // the names: the line above, or the one above that when a units row sits between (its last unit may be empty)
+        int named = 0;
+        for (int k = first - 1, seen = 0; k >= 0 && seen < 2; --k) {
+            if (lines[k].trimmed().isEmpty()) continue;
+            named = std::max(named, int(split(lines[k], fmt.sep).size()));
+            ++seen;
+        }
         if (fmt.sep != u' ' && named > fmt.fields) {
             bool all = true;
             QVector<double> gv;

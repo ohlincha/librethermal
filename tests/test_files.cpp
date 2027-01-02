@@ -408,6 +408,8 @@ void testTaTextExport() {
     check(!readBytes(changed("\t60.00\r\n", "\r\n"), &r, &err) && err.contains("values"), "TA text export: rows too short refused");
     check(!readBytes(changed("Sig4\tSample Purge Flow (mL/min)\r\n", ""), &r, &err), "TA text export: a signal not named refused");
     check(readBytes(changed("\r\n", "\r"), &r, &err) && r.size() == kPoints, "TA text export: CR line ends", r.size());
+    check(!readBytes(changed("StartOfData\r\n", "StartOfData\r\nTime (min)\tTemperature (°C)\tWeight (mg)\tFlow\r\n").replace("CLOSED", "OPEN").replace("\r\n", "\r"), &r, &err),
+          "TA text export: an open file with CR line ends still refused");
     check(!readBytes(changed("StartOfData\r\n", "StartOfData\r\nTime (min)\tTemperature (°C)\tWeight (mg)\tFlow\r\n").replace("CLOSED", "OPEN"), &r, &err),
           "TA text export: an open file with a column header still refused");
     check(!readBytes(changed("\t60.00\r\n", "\t\t60.00\r\n"), &r, &err), "TA text export: an empty cell refused");
@@ -415,6 +417,23 @@ void testTaTextExport() {
         QByteArray w = "Time Temperature Weight\n";
         for (int i = 0; i < 30; ++i) w += num(i, 0) + "\t\t" + num(30 + i, 0) + "\t10\n";
         check(readTextData(w, "wstab", &r, &err) && r.size() == 30, "whitespace table with empty tab cells: read", r.size());
+    }
+    {   // agy 0.2.1 cases
+        QByteArray a = "Time (min),Temp (°C),Mass (mg),DTG\n";
+        for (int i = 0; i < 5; ++i) a += num(i, 0) + "," + num(25 + i, 0) + ",10,NaN\n";
+        a += "# Segment 2\n";
+        for (int i = 5; i < 11; ++i) a += num(i, 0) + "," + num(25 + i, 0) + ",10,NaN\n";
+        check(readTextData(a, "blocks", &r, &err) && r.size() == 11 && r.segments.size() == 2, "agy 1: both blocks of gap rows", r.size());
+        QByteArray b = "Time,Temp,Mass,DTG\nmin,°C,mg,\n";
+        for (int i = 0; i < 5; ++i) b += num(i, 0) + "," + num(25 + i, 0) + ",10,\n";
+        b += "5,30,10,0.5\n";
+        check(readTextData(b, "unitsw", &r, &err) && r.size() == 6 && r.hasMass(), "agy 2: widened under a units row", r.size());
+        QByteArray c = "1\t2\t\t3\nSample\tA\nTime\tDTG\tTemp (°C)\tMass (mg)\n";
+        for (int i = 0; i < 5; ++i) c += num(i, 0) + "\t\t" + num(25 + i, 0) + "\t10\n";
+        check(readTextData(c, "tabmeta", &r, &err) && r.size() == 5 && r.hasMass(), "agy 3: tab table under numeric metadata", r.size());
+        QByteArray d = "Time,Temp (°C),Mass (mg),DTG\n0,25,10,NaN\n\n";
+        for (int i = 1; i < 6; ++i) d += num(i, 0) + "," + num(25 + i, 0) + ",10,0.1\n";
+        check(readTextData(d, "blankgap", &r, &err) && r.size() == 6, "agy 5: gap row above a blank line", r.size());
     }
     {   // numeric metadata above the header and units of a table of rows with gaps: not the table
         QByteArray m = "Time (min),Temperature (K),Weight (g),Aux\n0,300,1,NaN\nTime,Temperature,Weight,Aux\ns,°C,mg,\n";
