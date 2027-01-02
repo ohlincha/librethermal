@@ -136,8 +136,7 @@ void testMissingValues() {
         // 1: an empty segment cell in most rows but filled later: no widening past a filled cell, no NaN segment
         QByteArray f = table("Time (min),Temperature (°C),Weight (mg),Segment",
                              [](int i) { return num(i, 0) + "," + num(30 + i, 0) + ",10" + (i < 20 ? QByteArray(",") : QByteArray(",1")); });
-        readTextData(f, "seg", &r, &err);
-        check(r.size() <= 30 && std::all_of(r.temp.begin(), r.temp.end(), [](double x) { return std::isfinite(x); }), "review 1: no row with a NaN segment");
+        check(readTextData(f, "seg", &r, &err) && r.size() == 10, "review 1: the rows with a segment read, those without left out", r.size());
         // 3: a segment column and a missing temperature: two segments, not one
         f = table("Time (min),Temperature (°C),Weight (mg),Segment",
                   [](int i) { return num(i, 0) + "," + (i == 15 ? QByteArray() : num(30 + i, 0)) + ",10,1"; });
@@ -408,6 +407,21 @@ void testTaTextExport() {
     check(!readBytes(changed("VERSION\t2.0", "VERSION\t9.0"), &r, &err) && err.contains("version"), "TA text export: another version refused");
     check(!readBytes(changed("\t60.00\r\n", "\r\n"), &r, &err) && err.contains("values"), "TA text export: rows too short refused");
     check(!readBytes(changed("Sig4\tSample Purge Flow (mL/min)\r\n", ""), &r, &err), "TA text export: a signal not named refused");
+    check(readBytes(changed("\r\n", "\r"), &r, &err) && r.size() == kPoints, "TA text export: CR line ends", r.size());
+    check(!readBytes(changed("StartOfData\r\n", "StartOfData\r\nTime (min)\tTemperature (°C)\tWeight (mg)\tFlow\r\n").replace("CLOSED", "OPEN"), &r, &err),
+          "TA text export: an open file with a column header still refused");
+    check(!readBytes(changed("\t60.00\r\n", "\t\t60.00\r\n"), &r, &err), "TA text export: an empty cell refused");
+    {   // whitespace table whose rows have an empty tab column: read as before (3 columns under a space header)
+        QByteArray w = "Time Temperature Weight\n";
+        for (int i = 0; i < 30; ++i) w += num(i, 0) + "\t\t" + num(30 + i, 0) + "\t10\n";
+        check(readTextData(w, "wstab", &r, &err) && r.size() == 30, "whitespace table with empty tab cells: read", r.size());
+    }
+    {   // numeric metadata above the header and units of a table of rows with gaps: not the table
+        QByteArray m = "Time (min),Temperature (K),Weight (g),Aux\n0,300,1,NaN\nTime,Temperature,Weight,Aux\ns,°C,mg,\n";
+        for (int i = 0; i < 30; ++i) m += num(i, 0) + "," + num(31 + i, 0) + ",10,NaN\n";
+        check(readTextData(m, "metanan", &r, &err) && r.size() == 30 && std::abs(r.temp.first() - 31) < 1e-9 && std::abs(r.time[1] - 1) < 1e-9,
+              "metadata line with NaN: not data, the real units used", r.size());
+    }
 }
 
 // our own run file: what is read back is what was written

@@ -405,7 +405,8 @@ bool readText(const QString &path, Run *run, QString *error) {
         if (!ok) *run = Run{};
     } else if (const QString text = isTaTrios(bytes) || isXls(bytes) ? QString() : decode(bytes); isTaQText(text)) {
         ok = readTaQText(text, name, run, error);
-        if (!ok) {   // a text table that only begins like one: read as such if it can be, else the reason above
+        static const QRegularExpression taState(QStringLiteral(R"(^\x{feff}?\s*(CLOSED|OPEN)\s*$)"), QRegularExpression::CaseInsensitiveOption);
+        if (!ok && !taState.match(text.section(u'\n', 0, 0).trimmed()).hasMatch()) {   // a text table that only begins like one: read as such if it can be
             QString plain;
             Run other;
             if (readTextData(bytes, name, &other, &plain)) {
@@ -436,7 +437,17 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
         fmt = guessFormat(lines, true);
     } else if (fmt.sep == u' ') {   // tabs with an empty column ("0\t\t30\t10") look like a whitespace table of 3
         const Format g = guessFormat(lines, true);
-        if (g.sep != u' ' && g.lines >= fmt.lines) fmt = g, lenient = true;
+        bool named = false;   // and only when the line above its first row names that many columns
+        for (int i = 0, k = -1; i < lines.size(); ++i) {
+            if (lines[i].trimmed().isEmpty()) continue;
+            const QStringList fl = split(lines[i], g.sep);
+            if (fl.size() == g.fields && rowLike(fl, g, true)) {
+                named = k >= 0 && splitAll(lines[k], g.sep).size() >= g.fields;
+                break;
+            }
+            k = i;
+        }
+        if (g.sep != u' ' && g.lines >= fmt.lines && named) fmt = g, lenient = true;
     }
     const int fields0 = fmt.fields;   // the complete rows' cells (fewer than the header's when the last columns are empty)
     auto fail = [&](const QString &why) {
@@ -465,6 +476,22 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
 
         }
     }
+    // with rows with gaps making the table, a numeric metadata line above the header could look like one: the table
+    // starts at the longest run of rows (blank lines inside it allowed)
+    if (lenient) {
+        int bestStart = first, bestLen = 0, start = -1, len = 0;
+        for (int i = 0; i < lines.size(); ++i) {
+            if (lines[i].trimmed().isEmpty()) continue;
+            const QStringList fl = split(lines[i], fmt.sep);
+            if (fl.size() == fmt.fields && rowLike(fl, fmt, true)) {
+                if (len++ == 0) start = i;
+                if (len > bestLen) bestLen = len, bestStart = start;
+            } else {
+                len = 0;
+            }
+        }
+        first = bestStart;
+    }
     // a first data row with a gap (NaN, empty cell) right above the first complete one: data, not the header
     {
         QVector<double> gv;
@@ -481,7 +508,6 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
             for (int i = first; i < lines.size() && all; ++i) {
                 const QStringList fl = split(lines[i], fmt.sep);
                 if (fl.size() == fmt.fields && numericFields(fl, fmt.decComma)) all = gapRow(lines[i], fmt, named, &gv);
-                else if (fl.size() > fmt.fields && gapRow(lines[i], fmt, named, &gv)) all = false;   // a row that fills them
             }
             if (all) fmt.fields = named;
         }

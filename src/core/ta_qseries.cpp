@@ -355,16 +355,15 @@ bool readTaQSeries(const QByteArray &bytes, const QString &name, Run *run, QStri
 }
 
 namespace {
-const QRegularExpression &startOfData() {
-    static const QRegularExpression re(QStringLiteral(R"(^StartOfData[ \t\r]*$)"), QRegularExpression::CaseInsensitiveOption | QRegularExpression::MultilineOption);
-    return re;
-}
+bool isStartOfData(const QString &line) { return line.trimmed().compare(QLatin1String("StartOfData"), Qt::CaseInsensitive) == 0; }
 }  // namespace
 
 bool isTaQText(const QString &text) {
-    static const QRegularExpression start(QStringLiteral(R"(^\x{feff}?[A-Z]+[ \t]*\r?\nVERSION[ \t]+\S)"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression start(QStringLiteral(R"(^\x{feff}?[A-Z]+[ \t]*(\r\n|\r|\n)VERSION[ \t]+\S)"), QRegularExpression::CaseInsensitiveOption);
     const QString head = text.left(kMaxHeaderBytes);
-    return start.match(head).hasMatch() && startOfData().match(head).hasMatch();
+    if (!start.match(head).hasMatch()) return false;
+    const QStringList l = head.split(lineEnd());
+    return std::any_of(l.begin(), l.end(), isStartOfData);
 }
 
 bool readTaQText(const QString &text, const QString &name, Run *run, QString *error) {
@@ -381,7 +380,7 @@ bool readTaQText(const QString &text, const QString &name, Run *run, QString *er
     const QStringList all = text.split(lineEnd());
     int startRow = -1;
     for (int i = 0; i < all.size() && startRow < 0; ++i)
-        if (startOfData().match(all[i]).hasMatch()) startRow = i;
+        if (isStartOfData(all[i])) startRow = i;
     const QStringList lines = all.mid(0, startRow);
     QString state = lines[0].trimmed();
     if (state.startsWith(QChar(0xfeff))) state.remove(0, 1);
@@ -402,14 +401,15 @@ bool readTaQText(const QString &text, const QString &name, Run *run, QString *er
     for (int i = startRow + 1; i < all.size(); ++i) {
         const QString line = all[i].trimmed();
         if (line.isEmpty()) continue;
-        const QStringList cells = line.split(QRegularExpression(QStringLiteral("[ \t]+")));
+        // one value per tab (an empty cell is an error, not skipped); spaces only when the line has no tab
+        const QStringList cells = line.contains(u'\t') ? line.split(u'\t') : line.split(QRegularExpression(QStringLiteral("[ ]+")));
         auto bad = [&](const QString &what) { return damaged(QStringLiteral("line %1%2").arg(i + 1).arg(what)); };
         if (cells.size() != o.cols) return bad(QStringLiteral(" has %1 values, the header lists %2 signals").arg(cells.size()).arg(o.cols));
         QVector<double> v(o.cols);
         bool restZero = true;
         for (int c = 0; c < o.cols; ++c) {
             bool ok = false;
-            v[c] = cells[c].toDouble(&ok);
+            v[c] = cells[c].trimmed().toDouble(&ok);
             if (!ok || !std::isfinite(v[c])) return bad(QStringLiteral(" holds a value that is not a number"));
             if (c >= 2 && v[c] != 0) restZero = false;
         }
@@ -424,6 +424,9 @@ bool readTaQText(const QString &text, const QString &name, Run *run, QString *er
         previous = t;
         const double T = o.kelvin ? v[o.iTemp] - 273.15 : o.fahrenheit ? (v[o.iTemp] - 32) / 1.8 : v[o.iTemp];
         if (T < -273.15 || T > 3000) return bad(QStringLiteral(" has an impossible temperature"));
+        if (!std::isfinite(t * o.timeScale) || (o.iMass >= 0 && !std::isfinite(v[o.iMass] * o.massScale)) ||
+            (o.iHeat >= 0 && !std::isfinite(v[o.iHeat] * o.hfScale)))
+            return bad(QStringLiteral(" holds a value out of range"));
         run->time << t * o.timeScale;
         run->temp << T;
         if (o.iMass >= 0) run->mass << v[o.iMass] * o.massScale;
