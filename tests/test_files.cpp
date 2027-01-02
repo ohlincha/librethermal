@@ -34,8 +34,9 @@ double minutesAt(int i) { return i / 10.0; }
 
 QByteArray num(double v, int prec) { return QByteArray::number(v, 'f', prec); }
 
-// A value missing in some rows (an empty cell, "NaN") and short numeric records: read as 0.1.9 did. Such a row is no
-// measurement and ends a block (a segment from the file). These tests pin that behaviour.
+// A value missing in some rows (an empty cell, "NaN") and short numeric records. In a table with a separator, a row
+// with every cell there whose gaps lie only in columns not used (a derivative) is read and stays in its block (0.2.1);
+// a row without a used value, a short record and any gap in a whitespace table end a block and are left out, as in 0.1.9.
 QByteArray csvOxalate(const QByteArray &header, std::function<QByteArray(int)> row) {
     QByteArray f = header + "\n";
     for (int i = 0; i < kPoints; ++i) f += row(i) + "\n";
@@ -56,8 +57,9 @@ void testMissingValues() {
         Run r;
         QString err;
         check(readTextData(f, "gaps", &r, &err), "csv with gaps read");
-        check(r.size() == kPoints - 4, "csv with gaps: the four rows left out", r.size(), kPoints - 4);
-        check(r.segments.size() == 5, "csv with gaps: each gap ends a block", r.segments.size());
+        check(r.size() == kPoints - 1, "csv with gaps: only the row without a temperature left out", r.size(), kPoints - 1);
+        check(r.segments.size() == 2, "csv with gaps: only that row ends a block", r.segments.size());
+        check(r.notes.join(" ").contains("3 rows with an empty or NaN cell"), "csv with gaps: a note for the rows read");
     }
     {   // whitespace-separated: a missing value shortens the row; left out, ends the block
         QByteArray f = "Time (min)  Temperature (°C)  Weight (mg)\n";
@@ -69,12 +71,13 @@ void testMissingValues() {
         check(r.size() == kPoints - 1, "whitespace: the short row left out", r.size(), kPoints - 1);
         check(r.segments.size() == 2, "whitespace: the short row ends a block", r.segments.size());
     }
-    {   // the derivative is not defined at the first point: that row is taken for the header, the file is not read
+    {   // the derivative is not defined at the first point: that row is data, not the header
         const QByteArray f = csvOxalate("Time (min),Temperature (°C),Weight (mg),DTG (%/min)",
                                         [](int i) { return oxalateRow(i) + (i == 0 ? ",NaN" : ",-0.1"); });
         Run r;
         QString err;
-        check(!readTextData(f, "first", &r, &err) && r.size() == 0, "first row with NaN: not read", r.size());
+        check(readTextData(f, "first", &r, &err) && r.size() == kPoints, "first row with NaN: read", r.size());
+        check(r.segments.size() == 1 && std::abs(r.temp.first() - 30) < 1e-9, "first row with NaN: one segment from 30 °C");
     }
     {   // the derivative column is never filled: no rows of numbers
         const QByteArray f = csvOxalate("Time (min),Temperature (°C),Weight (mg),DTG (%/min)", [](int i) { return oxalateRow(i) + ",NaN"; });
@@ -86,7 +89,9 @@ void testMissingValues() {
         const QByteArray f = csvOxalate("Time (min),Temperature (°C),Weight (mg),DTG (%/min)", [](int i) { return oxalateRow(i) + ","; });
         Run r;
         QString err;
-        check(!readTextData(f, "allempty", &r, &err) && r.size() == 0, "empty column in every row: not read", r.size());
+        check(readTextData(f, "allempty", &r, &err) && r.size() == kPoints, "empty column in every row: read", r.size());
+        check(r.segments.size() == 1 && r.hasMass(), "empty column in every row: one segment with the mass");
+        check(r.notes.join(" ").contains("is empty"), "empty column in every row: a note");
     }
     {   // tab-separated, an empty column between time and temperature
         const QByteArray f = csvOxalate("Time (min)\tAux\tTemperature (°C)\tWeight (mg)", [](int i) {
@@ -117,6 +122,29 @@ void testMissingValues() {
         check(readTextData(f, "record", &r, &err), "block record: read");
         check(r.size() == 600, "block record: the record is no point", r.size(), 600);
         check(r.segments.size() == 2, "block record: two segments", r.segments.size());
+    }
+    {   // numeric metadata with empty cells above the header: not data, the header is still found
+        QByteArray f = "Instrument,TGA\n1,,,\n2,,,\nTime (min),Temperature (°C),Weight (mg),DTG (%/min)\n";
+        for (int i = 0; i < kPoints; ++i) f += oxalateRow(i) + ",-0.1\n";
+        Run r;
+        QString err;
+        check(readTextData(f, "meta", &r, &err) && r.size() == kPoints && r.segments.size() == 1, "metadata with gaps: read", r.size());
+    }
+    {   // a block record padded to every cell ("2,300,,"): no mass, so no point, and it still ends the block
+        QByteArray f = "Time (min),Temperature (°C),Weight (mg),DTG (%/min)\n";
+        for (int i = 0; i < 300; ++i) f += oxalateRow(i) + ",-0.1\n";
+        f += "2,300,,\n";
+        for (int i = 300; i < 600; ++i) f += oxalateRow(i) + ",-0.1\n";
+        Run r;
+        QString err;
+        check(readTextData(f, "record4b", &r, &err) && r.size() == 600 && r.segments.size() == 2, "fully padded record: no point, two segments", r.size());
+    }
+    {   // the mass column empty in every row and no heat flow: refused, not read as zeros
+        const QByteArray f = csvOxalate("Time (min),Temperature (°C),Weight (mg)",
+                                        [](int i) { return num(minutesAt(i), 2) + "," + num(tempAt(i), 2) + ","; });
+        Run r;
+        QString err;
+        check(!readTextData(f, "nomass", &r, &err), "mass column empty: refused");
     }
     {   // a padded record with an optional derivative column: no point either
         QByteArray f = "Time (min),Temperature (°C),Weight (mg),DTG (%/min)\n";

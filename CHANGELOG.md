@@ -1,5 +1,13 @@
 # Changes
 
+## 0.2.1 (2 January 2027)
+
+- Text exports with a separator: a row with an empty or "NaN" cell only in a column that is not used (a derivative that is
+  not defined at the first point, or left empty) is read and stays in its segment; a note says how many. A column empty in
+  every row is left out with a note, also when the rows stop before it (TA-style "0,30,10,"). A row without a time,
+  temperature, mass or heat flow value is still left out and ends its block, as is a short record. Whitespace tables are
+  read as before.
+
 ## 0.2.0 (2 January 2027)
 
 - DSC: crystallinity of a polymer, X = (ΔHm − ΔHcc) / (ΔH100 × polymer fraction), from the melting peak on the first heating and the cold crystallization below it. ΔH100 built in for PE (293 J/g), PP (207 J/g) and PET (140 J/g), Wunderlich's values, with the source shown; any other value can be entered, and for other polymers it must be. The result row, the report, the saved run, `--polymer`, `--dh100`, `--polymer-fraction` on the command line and `crystallinity` in the remote give the formula with its numbers. Help says how much published ΔH100 values differ.

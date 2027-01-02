@@ -121,6 +121,37 @@ struct Format {
     int fields = 0, lines = 0;
 };
 
+// a row of a table with a separator (not whitespace) in which some cells are empty or "NaN" (an unused derivative
+// column, a gap): exactly n cells once extra empty cells at the end are dropped, each a number, empty or NaN, at least
+// one a number; the missing ones NaN in vals. Whitespace tables never: a missing value cannot be told from a short record.
+bool gapRow(const QString &line, const Format &fmt, int n, QVector<double> *vals) {
+    if (fmt.sep == u' ') return false;
+    QStringList cells = split(line, fmt.sep);   // without the empty cells at the end
+    if (cells.size() > n || cells.size() < 2) return false;
+    QStringList full;   // the same with them, up to n
+    {
+        QString cur;
+        bool quoted = false;
+        for (QChar c : line) {
+            if (c == u'"') quoted = !quoted;
+            else if (c == fmt.sep && !quoted) full << cur.trimmed(), cur.clear();
+            else cur += c;
+        }
+        full << cur.trimmed();
+    }
+    while (full.size() > n && full.last().isEmpty()) full.removeLast();
+    if (full.size() != n) return false;
+    vals->clear();
+    int numbers = 0;
+    for (const QString &f : full) {
+        double v;
+        if (number(f, fmt.decComma, &v)) *vals << v, ++numbers;
+        else if (f.isEmpty() || f.compare(QLatin1String("nan"), Qt::CaseInsensitive) == 0) *vals << NAN;
+        else return false;
+    }
+    return numbers > 0;
+}
+
 // the separator and decimal mark under which most lines are rows of numbers with one common number of fields
 Format guessFormat(const QStringList &lines) {
     const Format candidates[] = {{u'\t', false}, {u';', false}, {u',', false}, {u' ', false},
@@ -370,7 +401,8 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
     run->name = name;
     run->format = QStringLiteral("text");
     const QStringList lines = decode(bytes).split(QRegularExpression(QStringLiteral("\r\n|\r|\n")));
-    const Format fmt = guessFormat(lines);
+    Format fmt = guessFormat(lines);
+    const int fields0 = fmt.fields;   // the complete rows' cells (fewer than the header's when the last columns are empty)
     auto fail = [&](const QString &why) {
         if (error) *error = why;
         return false;
@@ -395,6 +427,27 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
         } else {
             if (inData && !lines[i].trimmed().isEmpty()) ++blockNo, inData = false;
 
+        }
+    }
+    // a first data row with a gap (NaN, empty cell) right above the first complete one: data, not the header
+    QVector<int> gapAbove;
+    {
+        QVector<double> gv;
+        while (first > 0 && gapRow(lines[first - 1], fmt, fmt.fields, &gv)) gapAbove.prepend(--first);
+    }
+    // the last columns empty in every row ("0,30,10," under four names): the header names them; the rows get NaN there
+    {
+        int k = first - 1;
+        while (k >= 0 && lines[k].trimmed().isEmpty()) --k;
+        const int named = k >= 0 ? int(split(lines[k], fmt.sep).size()) : 0;
+        if (fmt.sep != u' ' && named > fmt.fields) {
+            bool all = true;
+            QVector<double> gv;
+            for (int i = first; i < lines.size() && all; ++i) {
+                const QStringList fl = split(lines[i], fmt.sep);
+                if (fl.size() == fmt.fields && numericFields(fl, fmt.decComma)) all = gapRow(lines[i], fmt, named, &gv);
+            }
+            if (all) fmt.fields = named;
         }
     }
     // the header: the nearest line above with as many fields (a units row may sit between it and the data)
@@ -432,6 +485,27 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
     }
     for (int i = 0; i < headerStart; ++i) readMeta(lines[i], run, &atm);   // not the header itself ("T1 (°C)" is no mass)
 
+    // every line from the first row on: a complete row, a row with gaps (see gapRow), or neither (it ends a block)
+    struct Line {
+        int kind = 0;   // 0 neither, 1 complete, 2 with gaps
+        QVector<double> v;
+    };
+    QVector<Line> body(lines.size() - first);
+    QVector<bool> colEmpty(fmt.fields, true);
+    for (int i = first; i < lines.size(); ++i) {
+        Line &b = body[i - first];
+        const QStringList fl = split(lines[i], fmt.sep);
+        if (fl.size() == fields0 && numericFields(fl, fmt.decComma, &b.v)) {
+            b.kind = 1;
+            while (b.v.size() < fmt.fields) b.v << NAN;   // the empty columns at the end
+        } else if (gapRow(lines[i], fmt, fmt.fields, &b.v)) {
+            b.kind = 2;
+        }
+        if (b.kind)
+            for (int c = 0; c < fmt.fields; ++c)
+                if (std::isfinite(b.v[c])) colEmpty[c] = false;
+    }
+
     // roles
     QVector<Role> role(fmt.fields, Role::None);
     QStringList bare(fmt.fields), code(fmt.fields), raw(fmt.fields);
@@ -456,6 +530,11 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
         // a temperature difference (SDT, DTA: "Temperature Difference (°C/mg)", "Temperature (Difference) (°C)", "DeltaT") is not
         // the temperature; only a column that would be the temperature is looked at (a DTA signal in µV keeps its role)
         if (role[c] == Role::Temp && isDifference(names[c].toLower())) role[c] = Role::None;
+        if (colEmpty[c] && role[c] != Role::None) {
+            run->notes << QStringLiteral("Column \"%1\" is empty; left out.").arg(names[c]);
+            role[c] = Role::None;
+            continue;
+        }
         switch (role[c]) {
         case Role::Temp:
             if (iT < 0 || tempPreference(bare[c]) > tempPreference(bare[iT])) iT = c;
@@ -475,6 +554,36 @@ bool readTextData(const QByteArray &bytes, const QString &name, Run *run, QStrin
     }
     if (iT < 0) return fail(QStringLiteral("No temperature column found in %1 (looked for \"temp\", °C, K).").arg(name));
     if (iMass < 0 && iHf < 0) return fail(QStringLiteral("No mass or heat flow column found in %1.").arg(name));
+
+    // the rows: complete ones, and those with gaps only in columns not used (a derivative column); a row without a
+    // value that is used ends its block, as any line that is not a row does, and is left out
+    {
+        rows.clear();
+        block.clear();
+        blockNo = 0;
+        inData = false;
+        int kept = 0, dropped = 0;
+        for (int i = first; i < lines.size(); ++i) {
+            const Line &b = body[i - first];
+            bool use = b.kind == 1;
+            if (b.kind == 2) {
+                use = true;
+                for (int c : {iT, iTime, iMass, iHf, iSeg})
+                    if (c >= 0 && !std::isfinite(b.v[c])) use = false;
+                (use ? kept : dropped)++;
+            }
+            if (use) {
+                rows << b.v;
+                block << blockNo;
+                inData = true;
+            } else if (inData && !lines[i].trimmed().isEmpty()) {
+                ++blockNo, inData = false;
+            }
+        }
+        if (kept) run->notes << QStringLiteral("%1 rows with an empty or NaN cell in a column not used were read.").arg(kept);
+        if (dropped) run->notes << QStringLiteral("%1 rows without a value for time, temperature, mass or heat flow were left out; each ends a block.").arg(dropped);
+        if (rows.size() < 5) return fail(QStringLiteral("No table of numbers found in %1.").arg(name));
+    }
 
     const double tOff = code[iT] == QStringLiteral("K") ? -273.15 : code[iT] == QStringLiteral("F") ? -32 : 0;
     const double tScale = code[iT] == QStringLiteral("F") ? 1 / 1.8 : 1;
